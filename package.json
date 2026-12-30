@@ -1,0 +1,27 @@
+{
+  "name": "hospital-pharmacy-pos",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Standalone Multi-Location Hospital Pharmacy POS & Inventory Management System",
+  "workspaces": [
+    "packages/shared",
+    "apps/api",
+    "apps/web"
+  ],
+  "scripts": {
+    "build": "npm run build --workspace=@pharmacy/shared && npm run build --workspace=@pharmacy/api && npm run build --workspace=@pharmacy/web",
+    "build:shared": "npm run build --workspace=@pharmacy/shared",
+    "build:api": "npm run build --workspace=@pharmacy/api",
+    "build:web": "npm run build --workspace=@pharmacy/web",
+    "dev:api": "npm run dev --workspace=@pharmacy/api",
+    "dev:web": "npm run dev --workspace=@pharmacy/web",
+    "start": "npm run start --workspace=@pharmacy/api",
+    "test": "npm run test --workspace=@pharmacy/shared && npm run test --workspace=@pharmacy/api",
+    "test:api": "npm run test --workspace=@pharmacy/api",
+    "db:migrate": "npm run db:migrate --workspace=@pharmacy/api",
+    "db:seed": "npm run db:seed --workspace=@pharmacy/api"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
