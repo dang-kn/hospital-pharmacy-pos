@@ -3,7 +3,7 @@
 Standalone, multi-location hospital pharmacy management platform built as a strict Modular Monolith (`NestJS` + `PostgreSQL 16` + `React 19 PWA`).
 
 **Repository:** https://github.com/dang-kn/hospital-pharmacy-pos  
-**Current Progress:** Phase 0 (Foundation) & Phase 1 (Product Catalogue & Inventory Ledger) Complete and Verified. See [CHANGELOG.md](CHANGELOG.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+**Current Progress:** Phase 0 (Foundation), Phase 1 (Catalogue & Ledger), and Phase 2 (Store, Procurement, Ordering, Transfers, Internal Invoices & Thermal Print) Complete and Verified. See [CHANGELOG.md](CHANGELOG.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Architecture Highlights
 

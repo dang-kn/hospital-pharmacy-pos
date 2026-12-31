@@ -13,6 +13,8 @@ import {
   RefreshCw,
   Pill,
   Boxes,
+  ClipboardList,
+  Truck,
 } from 'lucide-react';
 import { PERMISSIONS } from '@pharmacy/shared';
 import { useAuth } from '../context/AuthContext';
@@ -39,6 +41,21 @@ export const AppShell: React.FC = () => {
 
   const navItems = [
     { to: '/', label: 'Home', icon: Home, visible: true },
+    {
+      to: '/orders',
+      label: 'Orders & Transfers',
+      icon: ClipboardList,
+      visible: hasPermission(PERMISSIONS.INVENTORY_VIEW),
+    },
+    {
+      to: '/procurement',
+      label: 'Procurement',
+      icon: Truck,
+      visible:
+        hasPermission(PERMISSIONS.PROCUREMENT_PO_CREATE) ||
+        hasPermission(PERMISSIONS.PROCUREMENT_GRN_CREATE) ||
+        hasPermission(PERMISSIONS.PROCUREMENT_SUPPLIERS_MANAGE),
+    },
     {
       to: '/inventory',
       label: 'Inventory & Ledger',

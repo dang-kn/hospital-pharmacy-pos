@@ -7,6 +7,9 @@ import { IdentityModule } from './identity/identity.module';
 import { OrganisationModule } from './organisation/organisation.module';
 import { CatalogueModule } from './catalogue/catalogue.module';
 import { LedgerModule } from './ledger/ledger.module';
+import { ProcurementModule } from './procurement/procurement.module';
+import { OrderingModule } from './ordering/ordering.module';
+import { PrintModule } from './print/print.module';
 import { AuthRbacGuard } from './identity/auth.guard';
 import { RateLimitGuard } from './common/rate-limit.guard';
 import { IdempotencyInterceptor } from './common/idempotency.interceptor';
@@ -20,6 +23,9 @@ import { IdempotencyInterceptor } from './common/idempotency.interceptor';
     OrganisationModule,
     CatalogueModule,
     LedgerModule,
+    ProcurementModule,
+    OrderingModule,
+    PrintModule,
   ],
   providers: [
     { provide: APP_GUARD, useClass: RateLimitGuard },

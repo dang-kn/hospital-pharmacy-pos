@@ -13,10 +13,10 @@
 - **M2 Organisation & Settings** *(Phase 0 — Complete)*: Hospital profile, hierarchical locations, virtual ledger locations, Settings Centre, document sequences.
 - **M3 Product Catalogue** *(Phase 1 — Complete)*: Generics, brands, dosage forms, categories, versioned pack conversions, barcodes, controlled classes, per-location min/max/par levels.
 - **M4 Inventory Ledger** *(Phase 1 — Complete)*: Batches, immutable `stock_movement`, row-locked `stock_balance` projection, reservations, FEFO allocator, valuation, opening stock import, ledger rebuild verification.
-- **M5 Procurement** *(Phase 2 — Next)*: Suppliers, reorder recommendations, PR → approval → PO, partial deliveries, GRN, 3-way invoice match, supplier returns, drug loans.
-- **M6 Ordering & Transfers** *(Phase 2 — Next)*: Unified requisition & unit-to-unit transfer state machine, FEFO picking, in-transit holding, discrepancies, internal invoices, thermal order slips.
-- **M7 Pricing** *(Phase 3)*: Unit dispensary price lists with versioned effective dates, CP approval, below-cost policy, payer tariffs.
-- **M8 POS & Finance** *(Phase 3)*: High-speed 65/35 POS, global barcode scan, pack/unit sales, multi-method & split payments, discounts, refunds/quarantine, cashier shifts, thermal receipts (`DUPLICATE` watermark), Dispensary Accountability Report.
+- **M5 Procurement** *(Phase 2 — Complete)*: Suppliers, reorder recommendations, PO approval (SoD), partial deliveries, GRN (accepted/damaged/rejected), supplier returns, drug loans.
+- **M6 Ordering & Transfers** *(Phase 2 — Complete)*: Unified requisition & unit-to-unit transfer state machine, FEFO picking, in-transit gating, discrepancies & resolution, immutable internal invoices, thermal 80mm/58mm order slips (`DUPLICATE` watermark).
+- **M7 Pricing** *(Phase 3 — Next)*: Unit dispensary price lists with versioned effective dates, CP approval, below-cost policy, payer tariffs.
+- **M8 POS & Finance** *(Phase 3 — Next)*: High-speed 65/35 POS, global barcode scan, pack/unit sales, multi-method & split payments, discounts, refunds/quarantine, cashier shifts, thermal receipts (`DUPLICATE` watermark), Dispensary Accountability Report.
 - **M9 Patients & Dispensing** *(Phase 4)*: Encrypted patient register with view audit logging, allergies & duplicate-therapy warnings, outpatient/inpatient dispensing, ward requisitions, controlled-drug register with witness.
 - **M10 Stocktaking & Quality** *(Phase 5)*: Blind full/cycle counts, recounts, independent verification, threshold approvals, adjustments, expiry auto-block, quarantine disposal, batch recalls.
 - **M11 Reports & Documents** *(Phase 5)*: All 21 specified reports (PDF, Excel, A4 print), unit-to-unit reconciliation with dual unit-head lock, monthly stock report with consolidation elimination, month close freeze, 5 role dashboards.

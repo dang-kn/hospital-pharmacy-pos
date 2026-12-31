@@ -208,6 +208,39 @@ export class SeedService implements OnModuleInit {
     });
 
     await ensureUser({
+      username: 'emghead',
+      fullName: 'Pharm. Kolawole Sanni (Emergency Unit Head)',
+      email: 'emghead@hospital.local',
+      password: 'ChangeMe123!',
+      defaultLocationId: emgUnitId,
+      roles: [
+        { roleCode: 'UH', locationId: emgUnitId },
+        { roleCode: 'UH', locationId: emgDispId },
+      ],
+    });
+
+    await ensureUser({
+      username: 'dp1',
+      fullName: 'Binta Garba (Departmental Pharmacy Officer)',
+      email: 'dp1@hospital.local',
+      password: 'ChangeMe123!',
+      defaultLocationId: opdUnitId,
+      roles: [
+        { roleCode: 'DP', locationId: opdUnitId },
+        { roleCode: 'DP', locationId: emgUnitId },
+      ],
+    });
+
+    await ensureUser({
+      username: 'disp1',
+      fullName: 'Chisom Nwachukwu (OPD Dispensary Officer)',
+      email: 'disp1@hospital.local',
+      password: 'ChangeMe123!',
+      defaultLocationId: opdDispId,
+      roles: [{ roleCode: 'DO', locationId: opdDispId }],
+    });
+
+    await ensureUser({
       username: 'cashier1',
       fullName: 'Tunde Balogun (OPD Cashier)',
       email: 'cashier1@hospital.local',

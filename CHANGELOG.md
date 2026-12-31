@@ -2,6 +2,28 @@
 
 All notable changes and phased deliverables for the Hospital Pharmacy POS & Inventory Management System.
 
+## [0.3.0-phase2] - 2026-12-31 — Phase 2: Store, Procurement, Ordering, Transfers, Internal Invoices & Print
+
+### Added
+- **PostgreSQL Migration (`0003_phase2_store_ordering`)**:
+  - Procurement tables: `suppliers`, `purchase_requisitions`, `purchase_requisition_lines`, `purchase_orders`, `purchase_order_lines`, `grns`, `grn_lines`, `supplier_returns`, `supplier_return_lines`, `drug_loans`, `drug_loan_lines`.
+  - Ordering & Transfer tables: `requisitions`, `requisition_lines`, append-only `requisition_history`, `stock_issues`, `stock_issue_lines`, `stock_receipts`, `stock_receipt_lines`, `stock_discrepancies`.
+  - Immutable Internal Billing tables (`BEFORE UPDATE OR DELETE` triggers): `internal_invoices`, `internal_invoice_lines` (unique `receipt_line_id` prevents double billing), `internal_credit_notes`.
+  - Print audit table: `print_jobs`.
+- **M5 Procurement (`ProcurementService` & `/api/procurement/*`)**:
+  - Supplier register, Purchase Orders with SoD approval, GRN posting (batch/expiry/cost + accepted/damaged/rejected split), supplier returns, drug loans in/out, and reorder recommendations.
+- **M6 Unified Ordering & Transfers (`OrderingService` & `/api/orders/*`)**:
+  - Full state machine (`DRAFT → SUBMITTED → APPROVED/PARTIALLY_APPROVED/REJECTED → ISSUED/PARTIALLY_ISSUED → RECEIVED/DISCREPANCY → RESOLVED`), policy-governed supply sources (`ORD.DISPENSARY_SOURCES`, `WF.WARD_ORDERING`, `TRF.UNIT_TO_UNIT`), FEFO picking, in-transit gating (`ORD.TRANSFER_RECEIPT`), shortage/damage/rejection discrepancies & resolution, and automatic immutable Internal Invoice generation for accepted quantities (`TR-05..TR-08`).
+- **Thermal & A4 Print Service (`PrintService` & `/api/print/*`)**:
+  - 80mm / 58mm ESC/POS Pharmacy Order Slips & A4 Internal Invoices with automatic `DUPLICATE` stamping and `print_jobs` + `audit_log` tracking.
+- **Phase 2 Clinical UI**:
+  - Procurement (`/procurement`) and Orders, Transfers & Internal Invoices (`/orders`) screens with live thermal slip preview and A4 print windows.
+
+### Verified (Exit & Must-Pass Tests)
+- Phase 2 Exit Test: Full supply chain `Supplier → PO → GRN → Main Store → Unit → Dispensary` preserves batch, expiry, and unit cost end-to-end.
+- Must-Pass Test #6: Issued stock sits in `IN_TRANSIT` and is strictly unavailable at the destination until receipt is confirmed.
+- Spec 2.11 Tests: Transfer of 10 with 8 accepted invoices 8 and holds 2 as an open discrepancy; internal invoices are DB-immutable; order slip reprint is stamped `DUPLICATE` and creates no duplicate order.
+
 ## [0.2.0-phase1] - 2026-12-31 — Phase 1: Product Catalogue & Inventory Ledger
 
 ### Added

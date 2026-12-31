@@ -481,6 +481,358 @@ CREATE TABLE IF NOT EXISTS opening_stock_imports (
 );
 `;
 
+export const PHASE2_STORE_ORDERING_SQL = `
+-- M5 Procurement
+CREATE TABLE IF NOT EXISTS suppliers (
+  id UUID PRIMARY KEY,
+  code TEXT UNIQUE NOT NULL,
+  name TEXT NOT NULL,
+  contact_name TEXT NOT NULL DEFAULT '',
+  phone TEXT NOT NULL DEFAULT '',
+  email TEXT NOT NULL DEFAULT '',
+  address TEXT NOT NULL DEFAULT '',
+  payment_terms_days INTEGER NOT NULL DEFAULT 30,
+  licence_number TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'SUSPENDED', 'INACTIVE')),
+  created_by UUID REFERENCES users(id),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS purchase_requisitions (
+  id UUID PRIMARY KEY,
+  document_number TEXT UNIQUE NOT NULL,
+  location_id UUID NOT NULL REFERENCES locations(id),
+  status TEXT NOT NULL CHECK (status IN ('DRAFT', 'SUBMITTED', 'APPROVED', 'REJECTED', 'CONVERTED', 'CANCELLED')),
+  notes TEXT NOT NULL DEFAULT '',
+  created_by UUID NOT NULL REFERENCES users(id),
+  approved_by UUID REFERENCES users(id),
+  approved_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS purchase_requisition_lines (
+  id UUID PRIMARY KEY,
+  pr_id UUID NOT NULL REFERENCES purchase_requisitions(id) ON DELETE CASCADE,
+  product_id UUID NOT NULL REFERENCES products(id),
+  pack_id UUID REFERENCES product_packs(id),
+  pack_conversion_used NUMERIC(14,4) NOT NULL DEFAULT 1,
+  requested_qty_base NUMERIC(14,4) NOT NULL CHECK (requested_qty_base > 0),
+  estimated_unit_cost NUMERIC(14,4) NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS purchase_orders (
+  id UUID PRIMARY KEY,
+  document_number TEXT UNIQUE NOT NULL,
+  supplier_id UUID NOT NULL REFERENCES suppliers(id),
+  pr_id UUID REFERENCES purchase_requisitions(id),
+  location_id UUID NOT NULL REFERENCES locations(id),
+  status TEXT NOT NULL CHECK (status IN ('DRAFT', 'SUBMITTED', 'APPROVED', 'PARTIALLY_RECEIVED', 'RECEIVED', 'CANCELLED')),
+  expected_date DATE,
+  total_amount NUMERIC(14,2) NOT NULL DEFAULT 0,
+  notes TEXT NOT NULL DEFAULT '',
+  created_by UUID NOT NULL REFERENCES users(id),
+  approved_by UUID REFERENCES users(id),
+  approved_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS purchase_order_lines (
+  id UUID PRIMARY KEY,
+  po_id UUID NOT NULL REFERENCES purchase_orders(id) ON DELETE CASCADE,
+  product_id UUID NOT NULL REFERENCES products(id),
+  pack_id UUID REFERENCES product_packs(id),
+  pack_conversion_used NUMERIC(14,4) NOT NULL DEFAULT 1,
+  ordered_qty_base NUMERIC(14,4) NOT NULL CHECK (ordered_qty_base > 0),
+  received_qty_base NUMERIC(14,4) NOT NULL DEFAULT 0,
+  unit_cost_base NUMERIC(14,4) NOT NULL CHECK (unit_cost_base >= 0),
+  line_total NUMERIC(14,2) NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS grns (
+  id UUID PRIMARY KEY,
+  document_number TEXT UNIQUE NOT NULL,
+  po_id UUID REFERENCES purchase_orders(id),
+  supplier_id UUID NOT NULL REFERENCES suppliers(id),
+  location_id UUID NOT NULL REFERENCES locations(id),
+  delivery_note_ref TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL CHECK (status IN ('DRAFT', 'POSTED')),
+  total_accepted_value NUMERIC(14,2) NOT NULL DEFAULT 0,
+  notes TEXT NOT NULL DEFAULT '',
+  received_by UUID NOT NULL REFERENCES users(id),
+  approved_by UUID REFERENCES users(id),
+  posted_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS grn_lines (
+  id UUID PRIMARY KEY,
+  grn_id UUID NOT NULL REFERENCES grns(id) ON DELETE CASCADE,
+  po_line_id UUID REFERENCES purchase_order_lines(id),
+  product_id UUID NOT NULL REFERENCES products(id),
+  batch_id UUID REFERENCES batches(id),
+  lot_number TEXT NOT NULL,
+  expiry_date DATE,
+  pack_id UUID REFERENCES product_packs(id),
+  pack_conversion_used NUMERIC(14,4) NOT NULL DEFAULT 1,
+  accepted_qty_base NUMERIC(14,4) NOT NULL DEFAULT 0 CHECK (accepted_qty_base >= 0),
+  damaged_qty_base NUMERIC(14,4) NOT NULL DEFAULT 0 CHECK (damaged_qty_base >= 0),
+  rejected_qty_base NUMERIC(14,4) NOT NULL DEFAULT 0 CHECK (rejected_qty_base >= 0),
+  unit_cost_base NUMERIC(14,4) NOT NULL CHECK (unit_cost_base >= 0),
+  notes TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS supplier_returns (
+  id UUID PRIMARY KEY,
+  document_number TEXT UNIQUE NOT NULL,
+  supplier_id UUID NOT NULL REFERENCES suppliers(id),
+  grn_id UUID REFERENCES grns(id),
+  location_id UUID NOT NULL REFERENCES locations(id),
+  status TEXT NOT NULL CHECK (status IN ('DRAFT', 'POSTED')),
+  reason TEXT NOT NULL,
+  expected_credit_amount NUMERIC(14,2) NOT NULL DEFAULT 0,
+  created_by UUID NOT NULL REFERENCES users(id),
+  approved_by UUID REFERENCES users(id),
+  posted_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS supplier_return_lines (
+  id UUID PRIMARY KEY,
+  return_id UUID NOT NULL REFERENCES supplier_returns(id) ON DELETE CASCADE,
+  product_id UUID NOT NULL REFERENCES products(id),
+  batch_id UUID NOT NULL REFERENCES batches(id),
+  source_state TEXT NOT NULL CHECK (source_state IN ('AVAILABLE', 'QUARANTINED', 'DAMAGED', 'RECALLED', 'EXPIRED')),
+  qty_base NUMERIC(14,4) NOT NULL CHECK (qty_base > 0),
+  unit_cost_base NUMERIC(14,4) NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS drug_loans (
+  id UUID PRIMARY KEY,
+  document_number TEXT UNIQUE NOT NULL,
+  direction TEXT NOT NULL CHECK (direction IN ('IN', 'OUT')),
+  counterparty_name TEXT NOT NULL,
+  location_id UUID NOT NULL REFERENCES locations(id),
+  due_date DATE,
+  status TEXT NOT NULL CHECK (status IN ('OPEN', 'PARTIALLY_RETURNED', 'CLOSED')),
+  notes TEXT NOT NULL DEFAULT '',
+  created_by UUID NOT NULL REFERENCES users(id),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS drug_loan_lines (
+  id UUID PRIMARY KEY,
+  loan_id UUID NOT NULL REFERENCES drug_loans(id) ON DELETE CASCADE,
+  product_id UUID NOT NULL REFERENCES products(id),
+  batch_id UUID NOT NULL REFERENCES batches(id),
+  loaned_qty_base NUMERIC(14,4) NOT NULL CHECK (loaned_qty_base > 0),
+  returned_qty_base NUMERIC(14,4) NOT NULL DEFAULT 0,
+  unit_cost_base NUMERIC(14,4) NOT NULL DEFAULT 0
+);
+
+-- M6 Unified Departmental Requisitions & Unit-to-Unit Transfers
+CREATE TABLE IF NOT EXISTS requisitions (
+  id UUID PRIMARY KEY,
+  document_number TEXT UNIQUE NOT NULL,
+  order_kind TEXT NOT NULL CHECK (order_kind IN (
+    'UNIT_TO_STORE', 'DISPENSARY_TO_UNIT', 'DISPENSARY_TO_STORE',
+    'WARD_TO_UNIT', 'EMERGENCY', 'THEATRE',
+    'UNIT_TRANSFER_REQUEST', 'UNIT_TRANSFER_OFFER', 'RETURN_TO_STORE'
+  )),
+  requesting_location_id UUID NOT NULL REFERENCES locations(id),
+  supplying_location_id UUID NOT NULL REFERENCES locations(id),
+  priority TEXT NOT NULL DEFAULT 'ROUTINE' CHECK (priority IN ('ROUTINE', 'EMERGENCY')),
+  status TEXT NOT NULL CHECK (status IN (
+    'DRAFT', 'SUBMITTED', 'APPROVED', 'PARTIALLY_APPROVED', 'REJECTED',
+    'UNDER_REVIEW', 'PICKING', 'ISSUED', 'PARTIALLY_ISSUED',
+    'RECEIVED', 'DISCREPANCY', 'RESOLVED', 'CLOSED', 'CANCELLED'
+  )),
+  policy_snapshot JSONB NOT NULL DEFAULT '{}'::jsonb,
+  notes TEXT NOT NULL DEFAULT '',
+  created_by UUID NOT NULL REFERENCES users(id),
+  submitted_at TIMESTAMPTZ,
+  approved_by UUID REFERENCES users(id),
+  approved_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_requisitions_locs ON requisitions(requesting_location_id, supplying_location_id, status);
+
+CREATE TABLE IF NOT EXISTS requisition_lines (
+  id UUID PRIMARY KEY,
+  requisition_id UUID NOT NULL REFERENCES requisitions(id) ON DELETE CASCADE,
+  product_id UUID NOT NULL REFERENCES products(id),
+  pack_id UUID REFERENCES product_packs(id),
+  pack_conversion_used NUMERIC(14,4) NOT NULL DEFAULT 1,
+  requested_qty_base NUMERIC(14,4) NOT NULL CHECK (requested_qty_base > 0),
+  approved_qty_base NUMERIC(14,4) NOT NULL DEFAULT 0 CHECK (approved_qty_base >= 0),
+  issued_qty_base NUMERIC(14,4) NOT NULL DEFAULT 0 CHECK (issued_qty_base >= 0),
+  received_accepted_qty_base NUMERIC(14,4) NOT NULL DEFAULT 0,
+  received_short_qty_base NUMERIC(14,4) NOT NULL DEFAULT 0,
+  received_damaged_qty_base NUMERIC(14,4) NOT NULL DEFAULT 0,
+  received_rejected_qty_base NUMERIC(14,4) NOT NULL DEFAULT 0,
+  backorder_action TEXT NOT NULL DEFAULT 'NONE' CHECK (backorder_action IN ('NONE', 'BACKORDER', 'CLOSE_SHORT')),
+  reduction_reason TEXT NOT NULL DEFAULT '',
+  unit_selling_price_at_issue NUMERIC(14,2),
+  price_version_id UUID
+);
+
+CREATE TABLE IF NOT EXISTS requisition_history (
+  id UUID PRIMARY KEY,
+  requisition_id UUID NOT NULL REFERENCES requisitions(id) ON DELETE CASCADE,
+  from_status TEXT,
+  to_status TEXT NOT NULL,
+  actor_user_id UUID REFERENCES users(id),
+  actor_username TEXT NOT NULL DEFAULT 'SYSTEM',
+  reason TEXT NOT NULL DEFAULT '',
+  metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+  occurred_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+DROP TRIGGER IF EXISTS trg_requisition_history_immutable ON requisition_history;
+CREATE TRIGGER trg_requisition_history_immutable
+  BEFORE UPDATE OR DELETE ON requisition_history
+  FOR EACH ROW EXECUTE FUNCTION prevent_row_mutation();
+
+CREATE TABLE IF NOT EXISTS stock_issues (
+  id UUID PRIMARY KEY,
+  document_number TEXT UNIQUE NOT NULL,
+  requisition_id UUID NOT NULL REFERENCES requisitions(id),
+  from_location_id UUID NOT NULL REFERENCES locations(id),
+  to_location_id UUID NOT NULL REFERENCES locations(id),
+  status TEXT NOT NULL CHECK (status IN ('IN_TRANSIT', 'RECEIVED', 'DISCREPANCY')),
+  picked_by UUID NOT NULL REFERENCES users(id),
+  issued_by UUID NOT NULL REFERENCES users(id),
+  issued_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS stock_issue_lines (
+  id UUID PRIMARY KEY,
+  issue_id UUID NOT NULL REFERENCES stock_issues(id) ON DELETE CASCADE,
+  requisition_line_id UUID NOT NULL REFERENCES requisition_lines(id),
+  product_id UUID NOT NULL REFERENCES products(id),
+  batch_id UUID NOT NULL REFERENCES batches(id),
+  qty_base NUMERIC(14,4) NOT NULL CHECK (qty_base > 0),
+  unit_cost_base NUMERIC(14,4) NOT NULL DEFAULT 0,
+  unit_selling_price_at_issue NUMERIC(14,2)
+);
+
+CREATE TABLE IF NOT EXISTS stock_receipts (
+  id UUID PRIMARY KEY,
+  document_number TEXT UNIQUE NOT NULL,
+  requisition_id UUID NOT NULL REFERENCES requisitions(id),
+  issue_id UUID NOT NULL REFERENCES stock_issues(id),
+  receiving_location_id UUID NOT NULL REFERENCES locations(id),
+  notes TEXT NOT NULL DEFAULT '',
+  received_by UUID NOT NULL REFERENCES users(id),
+  received_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS stock_receipt_lines (
+  id UUID PRIMARY KEY,
+  receipt_id UUID NOT NULL REFERENCES stock_receipts(id) ON DELETE CASCADE,
+  issue_line_id UUID NOT NULL REFERENCES stock_issue_lines(id),
+  product_id UUID NOT NULL REFERENCES products(id),
+  batch_id UUID NOT NULL REFERENCES batches(id),
+  accepted_qty_base NUMERIC(14,4) NOT NULL DEFAULT 0 CHECK (accepted_qty_base >= 0),
+  short_qty_base NUMERIC(14,4) NOT NULL DEFAULT 0 CHECK (short_qty_base >= 0),
+  damaged_qty_base NUMERIC(14,4) NOT NULL DEFAULT 0 CHECK (damaged_qty_base >= 0),
+  rejected_qty_base NUMERIC(14,4) NOT NULL DEFAULT 0 CHECK (rejected_qty_base >= 0),
+  notes TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS stock_discrepancies (
+  id UUID PRIMARY KEY,
+  requisition_id UUID NOT NULL REFERENCES requisitions(id),
+  receipt_id UUID NOT NULL REFERENCES stock_receipts(id),
+  issue_line_id UUID NOT NULL REFERENCES stock_issue_lines(id),
+  product_id UUID NOT NULL REFERENCES products(id),
+  batch_id UUID NOT NULL REFERENCES batches(id),
+  discrepancy_type TEXT NOT NULL CHECK (discrepancy_type IN ('SHORT', 'DAMAGED', 'REJECTED')),
+  qty_base NUMERIC(14,4) NOT NULL CHECK (qty_base > 0),
+  unit_cost_base NUMERIC(14,4) NOT NULL DEFAULT 0,
+  status TEXT NOT NULL CHECK (status IN ('OPEN', 'RESOLVED_WRITEOFF', 'RESOLVED_RETURNED', 'RESOLVED_CREDIT_ISSUED')),
+  resolution_notes TEXT NOT NULL DEFAULT '',
+  resolved_by UUID REFERENCES users(id),
+  resolved_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- Internal Invoices & Credit Notes (Immutable!)
+CREATE TABLE IF NOT EXISTS internal_invoices (
+  id UUID PRIMARY KEY,
+  invoice_number TEXT UNIQUE NOT NULL,
+  from_location_id UUID NOT NULL REFERENCES locations(id),
+  to_location_id UUID NOT NULL REFERENCES locations(id),
+  requisition_id UUID NOT NULL REFERENCES requisitions(id),
+  issue_id UUID REFERENCES stock_issues(id),
+  receipt_id UUID REFERENCES stock_receipts(id),
+  price_basis TEXT NOT NULL,
+  total_amount NUMERIC(14,2) NOT NULL DEFAULT 0,
+  issued_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  created_by UUID REFERENCES users(id)
+);
+
+DROP TRIGGER IF EXISTS trg_internal_invoices_immutable ON internal_invoices;
+CREATE TRIGGER trg_internal_invoices_immutable
+  BEFORE UPDATE OR DELETE ON internal_invoices
+  FOR EACH ROW EXECUTE FUNCTION prevent_row_mutation();
+
+CREATE TABLE IF NOT EXISTS internal_invoice_lines (
+  id UUID PRIMARY KEY,
+  invoice_id UUID NOT NULL REFERENCES internal_invoices(id) ON DELETE CASCADE,
+  receipt_line_id UUID UNIQUE REFERENCES stock_receipt_lines(id),
+  issue_line_id UUID REFERENCES stock_issue_lines(id),
+  product_id UUID NOT NULL REFERENCES products(id),
+  batch_id UUID NOT NULL REFERENCES batches(id),
+  expiry_date DATE,
+  qty_base NUMERIC(14,4) NOT NULL CHECK (qty_base > 0),
+  unit_price NUMERIC(14,4) NOT NULL DEFAULT 0,
+  line_amount NUMERIC(14,2) NOT NULL DEFAULT 0
+);
+
+DROP TRIGGER IF EXISTS trg_internal_invoice_lines_immutable ON internal_invoice_lines;
+CREATE TRIGGER trg_internal_invoice_lines_immutable
+  BEFORE UPDATE OR DELETE ON internal_invoice_lines
+  FOR EACH ROW EXECUTE FUNCTION prevent_row_mutation();
+
+CREATE TABLE IF NOT EXISTS internal_credit_notes (
+  id UUID PRIMARY KEY,
+  credit_note_number TEXT UNIQUE NOT NULL,
+  invoice_id UUID NOT NULL REFERENCES internal_invoices(id),
+  note_type TEXT NOT NULL CHECK (note_type IN ('CREDIT', 'DEBIT')),
+  reason TEXT NOT NULL,
+  total_amount NUMERIC(14,2) NOT NULL DEFAULT 0,
+  created_by UUID REFERENCES users(id),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+DROP TRIGGER IF EXISTS trg_internal_credit_notes_immutable ON internal_credit_notes;
+CREATE TRIGGER trg_internal_credit_notes_immutable
+  BEFORE UPDATE OR DELETE ON internal_credit_notes
+  FOR EACH ROW EXECUTE FUNCTION prevent_row_mutation();
+
+-- Print Job Audit Trail (TP-05: reprints marked DUPLICATE and logged)
+CREATE TABLE IF NOT EXISTS print_jobs (
+  id UUID PRIMARY KEY,
+  document_type TEXT NOT NULL,
+  document_id UUID NOT NULL,
+  document_number TEXT NOT NULL,
+  format TEXT NOT NULL CHECK (format IN ('THERMAL_80MM', 'THERMAL_58MM', 'A4', 'LABEL')),
+  copy_number INTEGER NOT NULL DEFAULT 1,
+  is_duplicate BOOLEAN NOT NULL DEFAULT FALSE,
+  printed_by UUID REFERENCES users(id),
+  device_id UUID REFERENCES devices(id),
+  printed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_print_jobs_doc ON print_jobs(document_type, document_id);
+`;
+
 export const MIGRATIONS: readonly MigrationSpec[] = [
   {
     version: '0001',
@@ -491,5 +843,10 @@ export const MIGRATIONS: readonly MigrationSpec[] = [
     version: '0002',
     name: 'phase1_catalogue_ledger',
     sql: PHASE1_CATALOGUE_LEDGER_SQL,
+  },
+  {
+    version: '0003',
+    name: 'phase2_store_ordering',
+    sql: PHASE2_STORE_ORDERING_SQL,
   },
 ];
