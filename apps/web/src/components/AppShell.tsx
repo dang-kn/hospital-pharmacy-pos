@@ -11,6 +11,8 @@ import {
   WifiOff,
   LogOut,
   RefreshCw,
+  Pill,
+  Boxes,
 } from 'lucide-react';
 import { PERMISSIONS } from '@pharmacy/shared';
 import { useAuth } from '../context/AuthContext';
@@ -37,6 +39,18 @@ export const AppShell: React.FC = () => {
 
   const navItems = [
     { to: '/', label: 'Home', icon: Home, visible: true },
+    {
+      to: '/inventory',
+      label: 'Inventory & Ledger',
+      icon: Boxes,
+      visible: hasPermission(PERMISSIONS.INVENTORY_VIEW),
+    },
+    {
+      to: '/catalogue',
+      label: 'Product Catalogue',
+      icon: Pill,
+      visible: hasPermission(PERMISSIONS.CATALOGUE_VIEW),
+    },
     {
       to: '/admin/settings',
       label: 'Settings Centre',
@@ -90,7 +104,7 @@ export const AppShell: React.FC = () => {
       <aside className="sidebar" aria-label="Main navigation">
         <div className="sidebar-brand">
           <div className="sidebar-brand-title">Hospital Pharmacy</div>
-          <div className="secondary-text">Phase 0 · Foundation</div>
+          <div className="secondary-text">Multi-Location Platform</div>
         </div>
         <nav className="nav-list">
           {navItems.map((item) => {

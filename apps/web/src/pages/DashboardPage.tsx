@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { CheckCircle2, Sliders, Building2, Users, MonitorSmartphone, ShieldCheck } from 'lucide-react';
+import { CheckCircle2, Sliders, Building2, Users, MonitorSmartphone, ShieldCheck, Pill, Boxes } from 'lucide-react';
 import { PERMISSIONS } from '@pharmacy/shared';
 import { apiRequest } from '../api/client';
 import { useAuth } from '../context/AuthContext';
@@ -67,13 +67,39 @@ export const DashboardPage: React.FC = () => {
 
       <section className="panel">
         <div className="panel-header">
-          <h2 style={{ margin: 0 }}>Foundation Modules Ready</h2>
+          <h2 style={{ margin: 0 }}>Operational & Governance Modules</h2>
           <span className="badge badge-success">
-            <CheckCircle2 size={18} /> Phase 0 Active
+            <CheckCircle2 size={18} /> Phase 1 Active
           </span>
         </div>
 
         <div className="form-grid">
+          {hasPermission(PERMISSIONS.INVENTORY_VIEW) && (
+            <div className="kpi-box">
+              <h3>Inventory & Ledger</h3>
+              <p className="secondary-text">
+                Inspect batch balances, immutable ledger movements, opening stock imports, and
+                balance rebuild verification.
+              </p>
+              <Link to="/inventory" className="btn btn-primary" style={{ textDecoration: 'none' }}>
+                <Boxes size={20} /> Open Inventory
+              </Link>
+            </div>
+          )}
+
+          {hasPermission(PERMISSIONS.CATALOGUE_VIEW) && (
+            <div className="kpi-box">
+              <h3>Product Catalogue</h3>
+              <p className="secondary-text">
+                Manage generics, branded formulations, control classes, versioned pack conversions,
+                and barcodes.
+              </p>
+              <Link to="/catalogue" className="btn" style={{ textDecoration: 'none' }}>
+                <Pill size={20} /> Open Catalogue
+              </Link>
+            </div>
+          )}
+
           {hasPermission(PERMISSIONS.SETTINGS_VIEW) && (
             <div className="kpi-box">
               <h3>Settings Centre</h3>

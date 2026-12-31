@@ -7,6 +7,7 @@ import {
   PERMISSIONS,
 } from '@pharmacy/shared';
 import { DatabaseService } from '../database/database.service';
+import { DbClient } from '../database/db.interface';
 import { AuditService } from '../audit/audit.service';
 import { uuid } from '../common/crypto';
 
@@ -124,8 +125,9 @@ export class ConfigService implements OnModuleInit {
     return all.length;
   }
 
-  async getDefinition(settingId: string): Promise<SettingDefinitionRow | null> {
-    const res = await this.db.query<SettingDefinitionRow>(
+  async getDefinition(settingId: string, tx?: DbClient): Promise<SettingDefinitionRow | null> {
+    const client = tx ?? this.db;
+    const res = await client.query<SettingDefinitionRow>(
       'SELECT * FROM setting_definition WHERE id = $1',
       [settingId],
     );
@@ -139,6 +141,7 @@ export class ConfigService implements OnModuleInit {
   async getEffective<T = unknown>(
     settingId: string,
     locationId?: string | null,
+    tx?: DbClient,
   ): Promise<EffectiveSettingResult<T>> {
     const cacheKey = `${settingId}::${locationId ?? 'SYSTEM'}`;
     const cached = this.cache.get(cacheKey);
@@ -146,21 +149,22 @@ export class ConfigService implements OnModuleInit {
       return cached as EffectiveSettingResult<T>;
     }
 
-    const def = await this.getDefinition(settingId);
+    const client = tx ?? this.db;
+    const def = await this.getDefinition(settingId, tx);
     if (!def) {
       throw new NotFoundException(`Unknown setting ID: ${settingId}`);
     }
 
     let parentLocationId: string | null = null;
     if (locationId) {
-      const locRes = await this.db.query<{ parent_id: string | null }>(
+      const locRes = await client.query<{ parent_id: string | null }>(
         'SELECT parent_id FROM locations WHERE id = $1',
         [locationId],
       );
       parentLocationId = locRes.rows[0]?.parent_id ?? null;
     }
 
-    const valRes = await this.db.query<SettingValueRow>(
+    const valRes = await client.query<SettingValueRow>(
       `SELECT * FROM setting_value
        WHERE setting_id = $1
          AND (
@@ -218,18 +222,19 @@ export class ConfigService implements OnModuleInit {
     return result;
   }
 
-  async getValue<T = unknown>(settingId: string, locationId?: string | null): Promise<T> {
-    const res = await this.getEffective<T>(settingId, locationId);
+  async getValue<T = unknown>(settingId: string, locationId?: string | null, tx?: DbClient): Promise<T> {
+    const res = await this.getEffective<T>(settingId, locationId, tx);
     return res.value;
   }
 
   async capturePolicySnapshot(
     locationId: string | null,
     settingIds: readonly string[],
+    tx?: DbClient,
   ): Promise<Record<string, EffectiveSettingResult>> {
     const snapshot: Record<string, EffectiveSettingResult> = {};
     for (const id of settingIds) {
-      snapshot[id] = await this.getEffective(id, locationId);
+      snapshot[id] = await this.getEffective(id, locationId, tx);
     }
     return snapshot;
   }

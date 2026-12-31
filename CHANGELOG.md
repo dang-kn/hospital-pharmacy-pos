@@ -2,6 +2,28 @@
 
 All notable changes and phased deliverables for the Hospital Pharmacy POS & Inventory Management System.
 
+## [0.2.0-phase1] - 2026-12-31 — Phase 1: Product Catalogue & Inventory Ledger
+
+### Added
+- **PostgreSQL Migration (`0002_phase1_catalogue_ledger`)**:
+  - Product catalogue tables: `categories`, `dosage_forms`, `generics`, `products`, versioned `product_packs`, `product_barcodes`, and `product_location_levels`.
+  - Inventory ledger tables: `batches`, append-only `stock_movement` (protected by PostgreSQL `BEFORE UPDATE OR DELETE` immutability trigger), derived `stock_balance` projection, `stock_reservations`, and `opening_stock_imports`.
+- **M3 Product Catalogue (`CatalogueService` & `/api/catalogue/*`)**:
+  - Generics, branded products, categories, dosage forms, control classes (`OTC`, `PRESCRIPTION_ONLY`, `CONTROLLED`), versioned pack conversion factors, multi-barcode lookup, fast search, and per-location min/max/par/reorder levels.
+- **M4 Inventory Ledger Engine (`LedgerService` & `/api/inventory/*`)**:
+  - Single-authority double-entry ledger (`postMovement`) using deterministic sorted `SELECT ... FOR UPDATE` row locks, before/after balances, pack conversion recording, weighted-average cost tracking, and policy snapshots.
+  - Batch safety enforcement blocking expired, quarantined, and recalled batches from sale/issuance.
+  - FEFO batch allocator (`INV.FEFO_MODE`: `OFF` / `WARN` / `ENFORCE`) with RBAC-gated audited override.
+  - Stock reservations (`AVAILABLE ↔ RESERVED`), linked movement reversals (`reverses_id`), opening stock import, valuation, and full balance rebuild/verification from `stock_movement`.
+- **Phase 1 Clinical UI**:
+  - Product Catalogue screen (`/catalogue`) and Inventory & Ledger screen (`/inventory`) with Stock on Hand, Movement Ledger, Opening Stock Import, and Ledger Rebuild Verification tabs.
+
+### Verified (Exit & Must-Pass Tests)
+- Phase 1 Exit Test: Balances rebuild 100% identically from `stock_movement` even after simulated projection corruption.
+- Must-Pass Test #1: Concurrent last-pack issuance allows exactly 1 winner and rejects the second with `409 Conflict`.
+- Must-Pass Test #2: Retried request with same `Idempotency-Key` posts exactly once.
+- Must-Pass Test #5: Expired, quarantined, and recalled batches cannot be issued or sold.
+
 ## [0.1.0-phase0] - 2026-12-31 — Phase 0: Foundation
 
 ### Added

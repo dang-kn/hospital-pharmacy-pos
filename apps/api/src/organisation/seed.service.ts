@@ -175,6 +175,27 @@ export class SeedService implements OnModuleInit {
     });
 
     await ensureUser({
+      username: 'storeofficer',
+      fullName: 'Yusuf Danjuma (Main Store Officer)',
+      email: 'storeofficer@hospital.local',
+      password: 'ChangeMe123!',
+      defaultLocationId: mainStoreId,
+      roles: [{ roleCode: 'SO', locationId: mainStoreId }],
+    });
+
+    await ensureUser({
+      username: 'pharmacist1',
+      fullName: 'Pharm. Halima Usman (OPD Pharmacist)',
+      email: 'pharmacist1@hospital.local',
+      password: 'ChangeMe123!',
+      defaultLocationId: opdDispId,
+      roles: [
+        { roleCode: 'PH', locationId: opdDispId },
+        { roleCode: 'PH', locationId: opdUnitId },
+      ],
+    });
+
+    await ensureUser({
       username: 'opdhead',
       fullName: 'Pharm. Grace Adeyemi (OPD Unit Head)',
       email: 'opdhead@hospital.local',

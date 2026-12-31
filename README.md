@@ -2,6 +2,9 @@
 
 Standalone, multi-location hospital pharmacy management platform built as a strict Modular Monolith (`NestJS` + `PostgreSQL 16` + `React 19 PWA`).
 
+**Repository:** https://github.com/dang-kn/hospital-pharmacy-pos  
+**Current Progress:** Phase 0 (Foundation) & Phase 1 (Product Catalogue & Inventory Ledger) Complete and Verified. See [CHANGELOG.md](CHANGELOG.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
 ## Architecture Highlights
 
 - **Single Source of Truth**: PostgreSQL with immutable append-only triggers on audit logs, setting history, stock ledger movements, payments, and posted documents.
@@ -46,7 +49,9 @@ Default password: `ChangeMe123!` (change immediately in production):
 | `sysadmin` | SA (System Administrator) | Hospital-wide |
 | `chiefpharm` | CP (Chief Pharmacist) | Hospital-wide |
 | `storemgr` | SM (Main Store Manager) | Central Main Store |
+| `storeofficer` | SO (Main Store Officer) | Central Main Store |
 | `opdhead` | UH (Unit Head) | OPD Unit & Dispensary |
+| `pharmacist1` | PH (Pharmacist) | OPD Unit & Dispensary |
 | `cashier1` | CA (Cashier, Counter PIN `1234`) | OPD Main Dispensary |
 | `auditor` | AU (Inventory Auditor) | Hospital-wide |
 | `finance` | FO (Finance Officer) | Hospital-wide |

@@ -23,7 +23,7 @@ export class NumberingService {
     locationId: string | null,
     tx?: DbClient,
   ): Promise<string> {
-    const cfg = await this.config.getValue<NumberingConfig>('GEN.DOC_NUMBERING', locationId);
+    const cfg = await this.config.getValue<NumberingConfig>('GEN.DOC_NUMBERING', locationId, tx);
     const pattern = cfg?.pattern || '{TYPE}-{LOC}-{YEAR}-{SEQ}';
     const padding = Math.min(Math.max(Number(cfg?.seqPadding ?? 6), 3), 10);
     const resetPeriod = cfg?.resetPeriod || 'YEARLY';

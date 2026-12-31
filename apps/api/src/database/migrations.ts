@@ -277,10 +277,219 @@ CREATE TABLE IF NOT EXISTS background_jobs (
 CREATE INDEX IF NOT EXISTS idx_background_jobs_pending ON background_jobs(status, run_after);
 `;
 
+export const PHASE1_CATALOGUE_LEDGER_SQL = `
+CREATE TABLE IF NOT EXISTS categories (
+  id UUID PRIMARY KEY,
+  code TEXT UNIQUE NOT NULL,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS dosage_forms (
+  id UUID PRIMARY KEY,
+  code TEXT UNIQUE NOT NULL,
+  name TEXT NOT NULL,
+  base_unit TEXT NOT NULL,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS generics (
+  id UUID PRIMARY KEY,
+  code TEXT UNIQUE NOT NULL,
+  name TEXT NOT NULL,
+  therapeutic_class TEXT NOT NULL DEFAULT '',
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_generics_name ON generics(LOWER(name));
+
+CREATE TABLE IF NOT EXISTS products (
+  id UUID PRIMARY KEY,
+  sku TEXT UNIQUE NOT NULL,
+  generic_id UUID NOT NULL REFERENCES generics(id),
+  brand_name TEXT NOT NULL,
+  strength TEXT NOT NULL DEFAULT '',
+  dosage_form_id UUID NOT NULL REFERENCES dosage_forms(id),
+  category_id UUID NOT NULL REFERENCES categories(id),
+  base_unit TEXT NOT NULL,
+  control_class TEXT NOT NULL CHECK (control_class IN ('OTC', 'PRESCRIPTION_ONLY', 'CONTROLLED')),
+  requires_batch BOOLEAN,
+  requires_expiry BOOLEAN,
+  manufacturer TEXT NOT NULL DEFAULT '',
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_by UUID REFERENCES users(id),
+  approved_by UUID REFERENCES users(id),
+  approved_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_products_generic ON products(generic_id);
+CREATE INDEX IF NOT EXISTS idx_products_brand ON products(LOWER(brand_name));
+
+CREATE TABLE IF NOT EXISTS product_packs (
+  id UUID PRIMARY KEY,
+  product_id UUID NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+  pack_name TEXT NOT NULL,
+  units_per_pack NUMERIC(14,4) NOT NULL CHECK (units_per_pack > 0),
+  version INTEGER NOT NULL DEFAULT 1,
+  effective_from TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  effective_to TIMESTAMPTZ,
+  is_default BOOLEAN NOT NULL DEFAULT FALSE,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_by UUID REFERENCES users(id),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_product_packs_product ON product_packs(product_id, is_active);
+
+CREATE TABLE IF NOT EXISTS product_barcodes (
+  id UUID PRIMARY KEY,
+  barcode TEXT UNIQUE NOT NULL,
+  product_id UUID NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+  pack_id UUID REFERENCES product_packs(id),
+  is_primary BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_product_barcodes_product ON product_barcodes(product_id);
+
+CREATE TABLE IF NOT EXISTS product_location_levels (
+  id UUID PRIMARY KEY,
+  product_id UUID NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+  location_id UUID NOT NULL REFERENCES locations(id) ON DELETE CASCADE,
+  min_qty_base NUMERIC(14,4) NOT NULL DEFAULT 0,
+  max_qty_base NUMERIC(14,4) NOT NULL DEFAULT 0,
+  par_qty_base NUMERIC(14,4) NOT NULL DEFAULT 0,
+  reorder_point_base NUMERIC(14,4) NOT NULL DEFAULT 0,
+  lead_time_days INTEGER NOT NULL DEFAULT 7,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (product_id, location_id)
+);
+
+CREATE TABLE IF NOT EXISTS batches (
+  id UUID PRIMARY KEY,
+  product_id UUID NOT NULL REFERENCES products(id),
+  lot_number TEXT NOT NULL,
+  expiry_date DATE,
+  manufacture_date DATE,
+  status TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (status IN ('ACTIVE', 'QUARANTINED', 'RECALLED', 'EXPIRED', 'DEPLETED')),
+  unit_cost NUMERIC(14,4) NOT NULL DEFAULT 0 CHECK (unit_cost >= 0),
+  supplier_id UUID,
+  recall_reason TEXT,
+  recalled_at TIMESTAMPTZ,
+  recalled_by UUID REFERENCES users(id),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (product_id, lot_number)
+);
+
+CREATE INDEX IF NOT EXISTS idx_batches_product_expiry ON batches(product_id, expiry_date ASC);
+CREATE INDEX IF NOT EXISTS idx_batches_status ON batches(status);
+
+CREATE TABLE IF NOT EXISTS stock_movement (
+  seq BIGSERIAL PRIMARY KEY,
+  id UUID UNIQUE NOT NULL,
+  posted_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  business_date DATE NOT NULL DEFAULT CURRENT_DATE,
+  product_id UUID NOT NULL REFERENCES products(id),
+  batch_id UUID NOT NULL REFERENCES batches(id),
+  quantity_base NUMERIC(14,4) NOT NULL CHECK (quantity_base > 0),
+  from_location_id UUID NOT NULL REFERENCES locations(id),
+  from_state TEXT NOT NULL CHECK (from_state IN ('AVAILABLE', 'RESERVED', 'IN_TRANSIT', 'QUARANTINED', 'RECALLED', 'EXPIRED', 'DAMAGED')),
+  to_location_id UUID NOT NULL REFERENCES locations(id),
+  to_state TEXT NOT NULL CHECK (to_state IN ('AVAILABLE', 'RESERVED', 'IN_TRANSIT', 'QUARANTINED', 'RECALLED', 'EXPIRED', 'DAMAGED')),
+  unit_cost NUMERIC(14,4) NOT NULL DEFAULT 0,
+  movement_type TEXT NOT NULL,
+  source_type TEXT NOT NULL,
+  source_id UUID,
+  source_line_id UUID,
+  reference_number TEXT NOT NULL DEFAULT '',
+  pack_id UUID REFERENCES product_packs(id),
+  pack_conversion_used NUMERIC(14,4) NOT NULL DEFAULT 1,
+  reverses_id UUID REFERENCES stock_movement(id),
+  before_from_balance NUMERIC(14,4) NOT NULL DEFAULT 0,
+  after_from_balance NUMERIC(14,4) NOT NULL DEFAULT 0,
+  before_to_balance NUMERIC(14,4) NOT NULL DEFAULT 0,
+  after_to_balance NUMERIC(14,4) NOT NULL DEFAULT 0,
+  user_id UUID REFERENCES users(id),
+  device_id UUID REFERENCES devices(id),
+  idempotency_key TEXT UNIQUE,
+  exception_flag BOOLEAN NOT NULL DEFAULT FALSE,
+  notes TEXT NOT NULL DEFAULT '',
+  policy_snapshot JSONB NOT NULL DEFAULT '{}'::jsonb
+);
+
+CREATE INDEX IF NOT EXISTS idx_stock_movement_product ON stock_movement(product_id, posted_at DESC);
+CREATE INDEX IF NOT EXISTS idx_stock_movement_batch ON stock_movement(batch_id, posted_at DESC);
+CREATE INDEX IF NOT EXISTS idx_stock_movement_from_loc ON stock_movement(from_location_id, posted_at DESC);
+CREATE INDEX IF NOT EXISTS idx_stock_movement_to_loc ON stock_movement(to_location_id, posted_at DESC);
+CREATE INDEX IF NOT EXISTS idx_stock_movement_source ON stock_movement(source_type, source_id);
+
+DROP TRIGGER IF EXISTS trg_stock_movement_immutable ON stock_movement;
+CREATE TRIGGER trg_stock_movement_immutable
+  BEFORE UPDATE OR DELETE ON stock_movement
+  FOR EACH ROW EXECUTE FUNCTION prevent_row_mutation();
+
+CREATE TABLE IF NOT EXISTS stock_balance (
+  id UUID PRIMARY KEY,
+  location_id UUID NOT NULL REFERENCES locations(id),
+  product_id UUID NOT NULL REFERENCES products(id),
+  batch_id UUID NOT NULL REFERENCES batches(id),
+  state TEXT NOT NULL CHECK (state IN ('AVAILABLE', 'RESERVED', 'IN_TRANSIT', 'QUARANTINED', 'RECALLED', 'EXPIRED', 'DAMAGED')),
+  quantity_base NUMERIC(14,4) NOT NULL DEFAULT 0,
+  avg_unit_cost NUMERIC(14,4) NOT NULL DEFAULT 0,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (location_id, batch_id, state)
+);
+
+CREATE INDEX IF NOT EXISTS idx_stock_balance_loc_prod ON stock_balance(location_id, product_id, state);
+CREATE INDEX IF NOT EXISTS idx_stock_balance_batch ON stock_balance(batch_id);
+
+CREATE TABLE IF NOT EXISTS stock_reservations (
+  id UUID PRIMARY KEY,
+  location_id UUID NOT NULL REFERENCES locations(id),
+  product_id UUID NOT NULL REFERENCES products(id),
+  batch_id UUID NOT NULL REFERENCES batches(id),
+  quantity_base NUMERIC(14,4) NOT NULL CHECK (quantity_base > 0),
+  source_type TEXT NOT NULL,
+  source_id UUID NOT NULL,
+  source_line_id UUID,
+  status TEXT NOT NULL CHECK (status IN ('ACTIVE', 'CONSUMED', 'RELEASED', 'EXPIRED')),
+  expires_at TIMESTAMPTZ,
+  created_by UUID REFERENCES users(id),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_stock_reservations_active ON stock_reservations(location_id, product_id, status);
+
+CREATE TABLE IF NOT EXISTS opening_stock_imports (
+  id UUID PRIMARY KEY,
+  document_number TEXT UNIQUE NOT NULL,
+  location_id UUID NOT NULL REFERENCES locations(id),
+  notes TEXT NOT NULL DEFAULT '',
+  total_lines INTEGER NOT NULL DEFAULT 0,
+  total_value NUMERIC(14,2) NOT NULL DEFAULT 0,
+  posted_by UUID REFERENCES users(id),
+  posted_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+`;
+
 export const MIGRATIONS: readonly MigrationSpec[] = [
   {
     version: '0001',
     name: 'phase0_foundation',
     sql: PHASE0_FOUNDATION_SQL,
+  },
+  {
+    version: '0002',
+    name: 'phase1_catalogue_ledger',
+    sql: PHASE1_CATALOGUE_LEDGER_SQL,
   },
 ];

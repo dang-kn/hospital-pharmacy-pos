@@ -9,6 +9,8 @@ import { LocationsPage } from './pages/LocationsPage';
 import { UsersRolesPage } from './pages/UsersRolesPage';
 import { DevicesPage } from './pages/DevicesPage';
 import { AuditLogPage } from './pages/AuditLogPage';
+import { CataloguePage } from './pages/CataloguePage';
+import { InventoryPage } from './pages/InventoryPage';
 
 const AppRoutes: React.FC = () => {
   const { user, loading } = useAuth();
@@ -32,6 +34,8 @@ const AppRoutes: React.FC = () => {
     <Routes>
       <Route element={<AppShell />}>
         <Route path="/" element={<DashboardPage />} />
+        <Route path="/catalogue" element={<CataloguePage />} />
+        <Route path="/inventory" element={<InventoryPage />} />
         <Route path="/admin/settings" element={<SettingsCentrePage />} />
         <Route path="/admin/locations" element={<LocationsPage />} />
         <Route path="/admin/users" element={<UsersRolesPage />} />

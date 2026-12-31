@@ -11,10 +11,10 @@
 - **Core Shared Engines**: `DatabaseService`, `AuditService` (tamper-evident SHA-256 hash chain), `ConfigService` (59 settings with inheritance), `NumberingService`, `IdempotencyInterceptor`.
 - **M1 Identity & Access** *(Phase 0 — Complete)*: Users, 14 default roles, location-scoped permissions, counter quick-switch, devices, sessions, CSRF, rate limiting.
 - **M2 Organisation & Settings** *(Phase 0 — Complete)*: Hospital profile, hierarchical locations, virtual ledger locations, Settings Centre, document sequences.
-- **M3 Product Catalogue** *(Phase 1 — Next)*: Generics, brands, dosage forms, categories, versioned pack conversions, barcodes, controlled classes.
-- **M4 Inventory Ledger** *(Phase 1 — Next)*: Batches, immutable `stock_movement`, row-locked `stock_balance` projection, reservations, FEFO allocator, valuation, opening stock import.
-- **M5 Procurement** *(Phase 2)*: Suppliers, reorder recommendations, PR → approval → PO, partial deliveries, GRN, 3-way invoice match, supplier returns, drug loans.
-- **M6 Ordering & Transfers** *(Phase 2)*: Unified requisition & unit-to-unit transfer state machine, FEFO picking, in-transit holding, discrepancies, internal invoices, thermal order slips.
+- **M3 Product Catalogue** *(Phase 1 — Complete)*: Generics, brands, dosage forms, categories, versioned pack conversions, barcodes, controlled classes, per-location min/max/par levels.
+- **M4 Inventory Ledger** *(Phase 1 — Complete)*: Batches, immutable `stock_movement`, row-locked `stock_balance` projection, reservations, FEFO allocator, valuation, opening stock import, ledger rebuild verification.
+- **M5 Procurement** *(Phase 2 — Next)*: Suppliers, reorder recommendations, PR → approval → PO, partial deliveries, GRN, 3-way invoice match, supplier returns, drug loans.
+- **M6 Ordering & Transfers** *(Phase 2 — Next)*: Unified requisition & unit-to-unit transfer state machine, FEFO picking, in-transit holding, discrepancies, internal invoices, thermal order slips.
 - **M7 Pricing** *(Phase 3)*: Unit dispensary price lists with versioned effective dates, CP approval, below-cost policy, payer tariffs.
 - **M8 POS & Finance** *(Phase 3)*: High-speed 65/35 POS, global barcode scan, pack/unit sales, multi-method & split payments, discounts, refunds/quarantine, cashier shifts, thermal receipts (`DUPLICATE` watermark), Dispensary Accountability Report.
 - **M9 Patients & Dispensing** *(Phase 4)*: Encrypted patient register with view audit logging, allergies & duplicate-therapy warnings, outpatient/inpatient dispensing, ward requisitions, controlled-drug register with witness.

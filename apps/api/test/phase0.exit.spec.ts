@@ -218,12 +218,12 @@ describe('Phase 0 Foundation — Exit Test & Security Verification', () => {
     const config = app.get(ConfigService);
     const applied = await db.runMigrations([
       {
-        version: '0002',
+        version: '9999',
         name: 'phase0_upgrade_survival_check',
         sql: 'CREATE TABLE IF NOT EXISTS _upgrade_probe (id TEXT PRIMARY KEY);',
       },
     ]);
-    expect(applied).toContain('0002');
+    expect(applied).toContain('9999');
 
     await config.syncDefinitions([
       {
