@@ -45,4 +45,10 @@ export class PrintController {
   ) {
     return this.print.printPaymentReceipt(saleId, this.actorFrom(req), width);
   }
+
+  @Get('dispensing-label/:dispenseId')
+  @RequirePermission(PERMISSIONS.PATIENTS_VIEW)
+  async dispensingLabel(@Param('dispenseId') dispenseId: string, @Req() req: AuthenticatedRequest) {
+    return this.print.printDispensingLabels(dispenseId, this.actorFrom(req));
+  }
 }

@@ -18,6 +18,7 @@ import { PosPage } from './pages/PosPage';
 import { UnitEodPage } from './pages/UnitEodPage';
 import { ControlPage } from './pages/ControlPage';
 import { ReportsPage } from './pages/ReportsPage';
+import { ClinicalPage } from './pages/ClinicalPage';
 
 const AppRoutes: React.FC = () => {
   const { user, loading } = useAuth();
@@ -42,6 +43,7 @@ const AppRoutes: React.FC = () => {
       <Route element={<AppShell />}>
         <Route path="/" element={<DashboardPage />} />
         <Route path="/pos" element={<PosPage />} />
+        <Route path="/clinical" element={<ClinicalPage />} />
         <Route path="/unit-eod" element={<UnitEodPage />} />
         <Route path="/prices" element={<PricingPage />} />
         <Route path="/orders" element={<OrdersPage />} />

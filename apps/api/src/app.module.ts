@@ -15,6 +15,8 @@ import { PrintModule } from './print/print.module';
 import { ControlModule } from './control/control.module';
 import { ReportsModule } from './reports/reports.module';
 import { SyncModule } from './sync/sync.module';
+import { ClinicalModule } from './clinical/clinical.module';
+import { IntegrationsModule } from './integrations/integrations.module';
 import { AuthRbacGuard } from './identity/auth.guard';
 import { RateLimitGuard } from './common/rate-limit.guard';
 import { IdempotencyInterceptor } from './common/idempotency.interceptor';
@@ -36,6 +38,8 @@ import { IdempotencyInterceptor } from './common/idempotency.interceptor';
     ControlModule,
     ReportsModule,
     SyncModule,
+    ClinicalModule,
+    IntegrationsModule,
   ],
   providers: [
     { provide: APP_GUARD, useClass: RateLimitGuard },

@@ -20,6 +20,7 @@ import {
   BarChart3,
   ClipboardCheck,
   FileSpreadsheet,
+  Stethoscope,
 } from 'lucide-react';
 import { PERMISSIONS } from '@pharmacy/shared';
 import { useAuth } from '../context/AuthContext';
@@ -51,6 +52,15 @@ export const AppShell: React.FC = () => {
       label: 'Sell (POS)',
       icon: ShoppingCart,
       visible: hasPermission(PERMISSIONS.POS_SALE_CREATE),
+    },
+    {
+      to: '/clinical',
+      label: 'Dispensing',
+      icon: Stethoscope,
+      visible:
+        hasPermission(PERMISSIONS.PATIENTS_VIEW) ||
+        hasPermission(PERMISSIONS.DISPENSE_PERFORM) ||
+        hasPermission(PERMISSIONS.PRESCRIPTION_VERIFY),
     },
     {
       to: '/unit-eod',

@@ -62,6 +62,11 @@ export type DocumentTypeCode =
   | 'SHF'
   | 'RX'
   | 'DSP'
+  | 'PT'
+  | 'IPO'
+  | 'IPR'
+  | 'WCS'
+  | 'DDA'
   | 'CNT'
   | 'ADJ'
   | 'RCL';

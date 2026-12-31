@@ -702,6 +702,321 @@ export class ReportsService {
         };
       }
 
+      case 'controlled-drugs': {
+        const params: unknown[] = [];
+        const locClause = filters.locationId ? (params.push(filters.locationId), 'WHERE cdr.location_id = $1') : '';
+        const res = await this.db.query(
+          `SELECT cdr.entry_number, l.name AS location_name, p.brand_name, b.lot_number,
+                  cdr.movement_type, COALESCE(pt.full_name, '—') AS patient_name,
+                  cdr.qty_in_base, cdr.qty_out_base, cdr.balance_after_base,
+                  pu.full_name AS pharmacist_name, COALESCE(wu.full_name, '—') AS witness_name
+           FROM controlled_drug_register cdr
+           JOIN locations l ON l.id = cdr.location_id
+           JOIN products p ON p.id = cdr.product_id
+           JOIN batches b ON b.id = cdr.batch_id
+           LEFT JOIN patients pt ON pt.id = cdr.patient_id
+           JOIN users pu ON pu.id = cdr.pharmacist_user_id
+           LEFT JOIN users wu ON wu.id = cdr.witness_user_id
+           ${locClause}
+           ORDER BY cdr.seq DESC`,
+          params,
+        );
+        const totalOut = res.rows.reduce((a, r: any) => addDec(a, r.qty_out_base), dec(0));
+        return {
+          title: 'Controlled Drug (DDA) Register',
+          generatedAt: now,
+          filters,
+          columns: [
+            { key: 'entry_number', label: 'Entry No' },
+            { key: 'location_name', label: 'Location' },
+            { key: 'brand_name', label: 'Medication' },
+            { key: 'lot_number', label: 'Batch' },
+            { key: 'patient_name', label: 'Patient' },
+            { key: 'qty_out_base', label: 'Qty Out', align: 'right' },
+            { key: 'balance_after_base', label: 'Bal After', align: 'right' },
+            { key: 'witness_name', label: 'Witness' },
+          ],
+          rows: res.rows,
+          totals: { entries: res.rows.length, total_qty_out: formatQty(totalOut) },
+        };
+      }
+
+      case 'patient-dispensing': {
+        const params: unknown[] = [];
+        const locClause = filters.locationId ? (params.push(filters.locationId), 'WHERE d.location_id = $1') : '';
+        const res = await this.db.query(
+          `SELECT d.dispense_number, d.dispense_type, pt.mrn, pt.full_name AS patient_name,
+                  p.brand_name, b.lot_number, dl.quantity_base, u.full_name AS dispensed_by, d.dispensed_at
+           FROM dispenses d
+           JOIN dispense_lines dl ON dl.dispense_id = d.id
+           JOIN patients pt ON pt.id = d.patient_id
+           JOIN products p ON p.id = dl.product_id
+           JOIN batches b ON b.id = dl.batch_id
+           JOIN users u ON u.id = d.dispensed_by
+           ${locClause}
+           ORDER BY d.dispensed_at DESC LIMIT 200`,
+          params,
+        );
+        const totalQty = res.rows.reduce((a, r: any) => addDec(a, r.quantity_base), dec(0));
+        return {
+          title: 'Patient Dispensing Register',
+          generatedAt: now,
+          filters,
+          columns: [
+            { key: 'dispense_number', label: 'Dispense No' },
+            { key: 'mrn', label: 'MRN' },
+            { key: 'patient_name', label: 'Patient' },
+            { key: 'brand_name', label: 'Medication' },
+            { key: 'lot_number', label: 'Batch' },
+            { key: 'quantity_base', label: 'Qty', align: 'right' },
+            { key: 'dispensed_by', label: 'Pharmacist' },
+          ],
+          rows: res.rows,
+          totals: { dispenses: res.rows.length, total_qty: formatQty(totalQty) },
+        };
+      }
+
+      case 'departmental-sales': {
+        const res = await this.db.query(
+          `SELECT l.name AS department, COUNT(*)::int AS sale_count,
+                  COALESCE(SUM(s.total_amount), 0)::numeric(14,2)::text AS total_sales
+           FROM sales s JOIN locations l ON l.id = s.location_id
+           GROUP BY l.name ORDER BY total_sales DESC`,
+        );
+        const sumAll = res.rows.reduce((a, r: any) => addDec(a, r.total_sales), dec(0));
+        return {
+          title: 'Departmental Sales Summary',
+          generatedAt: now,
+          filters,
+          columns: [
+            { key: 'department', label: 'Dispensary / Department' },
+            { key: 'sale_count', label: 'Sales Count', align: 'right' },
+            { key: 'total_sales', label: 'Total Sales (NGN)', align: 'right' },
+          ],
+          rows: res.rows,
+          totals: { total_sales: formatMoney(sumAll) },
+        };
+      }
+
+      case 'cashier-reconciliation': {
+        const res = await this.db.query(
+          `SELECT cs.shift_number, l.name AS location_name, u.full_name AS cashier_name,
+                  cs.status, cs.expected_cash, COALESCE(cs.counted_cash, 0)::numeric(14,2)::text AS counted_cash,
+                  COALESCE(cs.cash_variance, 0)::numeric(14,2)::text AS cash_variance
+           FROM cashier_shifts cs
+           JOIN locations l ON l.id = cs.location_id
+           JOIN users u ON u.id = cs.cashier_user_id
+           ORDER BY cs.opened_at DESC LIMIT 100`,
+        );
+        const sumVar = res.rows.reduce((a, r: any) => addDec(a, r.cash_variance), dec(0));
+        return {
+          title: 'Cashier Shift Reconciliation Report',
+          generatedAt: now,
+          filters,
+          columns: [
+            { key: 'shift_number', label: 'Shift No' },
+            { key: 'location_name', label: 'Location' },
+            { key: 'cashier_name', label: 'Cashier' },
+            { key: 'status', label: 'Status' },
+            { key: 'expected_cash', label: 'Expected', align: 'right' },
+            { key: 'counted_cash', label: 'Counted', align: 'right' },
+            { key: 'cash_variance', label: 'Variance', align: 'right' },
+          ],
+          rows: res.rows,
+          totals: { shift_count: res.rows.length, net_cash_variance: formatMoney(sumVar) },
+        };
+      }
+
+      case 'movement': {
+        const params: unknown[] = [];
+        const locClause = filters.locationId
+          ? (params.push(filters.locationId), 'WHERE sm.from_location_id = $1 OR sm.to_location_id = $1')
+          : '';
+        const res = await this.db.query(
+          `SELECT sm.seq, sm.business_date, sm.movement_type, p.brand_name, b.lot_number,
+                  fl.name AS from_location, tl.name AS to_location, sm.quantity_base, sm.reference_number
+           FROM stock_movement sm
+           JOIN products p ON p.id = sm.product_id
+           JOIN batches b ON b.id = sm.batch_id
+           JOIN locations fl ON fl.id = sm.from_location_id
+           JOIN locations tl ON tl.id = sm.to_location_id
+           ${locClause}
+           ORDER BY sm.seq DESC LIMIT 200`,
+          params,
+        );
+        return {
+          title: 'Inventory Movement Ledger Report',
+          generatedAt: now,
+          filters,
+          columns: [
+            { key: 'business_date', label: 'Date' },
+            { key: 'movement_type', label: 'Type' },
+            { key: 'brand_name', label: 'Medication' },
+            { key: 'lot_number', label: 'Batch' },
+            { key: 'from_location', label: 'From' },
+            { key: 'to_location', label: 'To' },
+            { key: 'quantity_base', label: 'Qty', align: 'right' },
+          ],
+          rows: res.rows,
+          totals: { movement_count: res.rows.length },
+        };
+      }
+
+      case 'department-consumption': {
+        const res = await this.db.query(
+          `SELECT fl.name AS department, p.brand_name,
+                  SUM(sm.quantity_base)::numeric(14,4)::text AS consumed_qty,
+                  SUM(sm.quantity_base * sm.unit_cost)::numeric(14,2)::text AS cost_value
+           FROM stock_movement sm
+           JOIN locations fl ON fl.id = sm.from_location_id AND fl.is_virtual = FALSE
+           JOIN locations tl ON tl.id = sm.to_location_id AND tl.code = 'V_PATIENT'
+           JOIN products p ON p.id = sm.product_id
+           GROUP BY fl.name, p.brand_name
+           ORDER BY fl.name ASC, consumed_qty DESC`,
+        );
+        const sumVal = res.rows.reduce((a, r: any) => addDec(a, r.cost_value), dec(0));
+        return {
+          title: 'Departmental Medicine Consumption Report',
+          generatedAt: now,
+          filters,
+          columns: [
+            { key: 'department', label: 'Department / Ward' },
+            { key: 'brand_name', label: 'Medication' },
+            { key: 'consumed_qty', label: 'Consumed Qty', align: 'right' },
+            { key: 'cost_value', label: 'Cost Value (NGN)', align: 'right' },
+          ],
+          rows: res.rows,
+          totals: { total_cost_value: formatMoney(sumVal) },
+        };
+      }
+
+      case 'variance': {
+        const res = await this.db.query(
+          `SELECT sc.count_number, l.name AS location_name, p.brand_name, b.lot_number,
+                  scl.system_qty_base, scl.counted_qty_base, scl.variance_qty_base, scl.variance_value
+           FROM stock_count_lines scl
+           JOIN stock_counts sc ON sc.id = scl.stock_count_id
+           JOIN locations l ON l.id = sc.location_id
+           JOIN products p ON p.id = scl.product_id
+           JOIN batches b ON b.id = scl.batch_id
+           WHERE scl.variance_qty_base IS NOT NULL AND scl.variance_qty_base <> 0
+           ORDER BY sc.created_at DESC`,
+        );
+        const sumVal = res.rows.reduce((a, r: any) => addDec(a, r.variance_value), dec(0));
+        return {
+          title: 'Stocktake Variance Report',
+          generatedAt: now,
+          filters,
+          columns: [
+            { key: 'count_number', label: 'Count No' },
+            { key: 'location_name', label: 'Location' },
+            { key: 'brand_name', label: 'Medication' },
+            { key: 'lot_number', label: 'Batch' },
+            { key: 'variance_qty_base', label: 'Variance Qty', align: 'right' },
+            { key: 'variance_value', label: 'Variance Value', align: 'right' },
+          ],
+          rows: res.rows,
+          totals: { net_variance_value: formatMoney(sumVal) },
+        };
+      }
+
+      case 'procurement': {
+        const res = await this.db.query(
+          `SELECT po.document_number AS po_number, s.name AS supplier_name, po.status, po.total_amount, po.created_at
+           FROM purchase_orders po JOIN suppliers s ON s.id = po.supplier_id
+           ORDER BY po.created_at DESC LIMIT 100`,
+        );
+        const sumAmt = res.rows.reduce((a, r: any) => addDec(a, r.total_amount), dec(0));
+        return {
+          title: 'Procurement & Purchase Order Register',
+          generatedAt: now,
+          filters,
+          columns: [
+            { key: 'po_number', label: 'PO Number' },
+            { key: 'supplier_name', label: 'Supplier' },
+            { key: 'status', label: 'Status' },
+            { key: 'total_amount', label: 'Total (NGN)', align: 'right' },
+          ],
+          rows: res.rows,
+          totals: { po_count: res.rows.length, total_po_value: formatMoney(sumAmt) },
+        };
+      }
+
+      case 'returns': {
+        const res = await this.db.query(
+          `SELECT refund_number AS ref_no, 'POS_SALE_RETURN' AS return_kind, status,
+                  refund_amount AS amount, reason, created_at
+           FROM sale_returns_refunds
+           ORDER BY created_at DESC LIMIT 100`,
+        );
+        const sumAmt = res.rows.reduce((a, r: any) => addDec(a, r.amount), dec(0));
+        return {
+          title: 'Returns & Refunds Report',
+          generatedAt: now,
+          filters,
+          columns: [
+            { key: 'ref_no', label: 'Reference' },
+            { key: 'return_kind', label: 'Type' },
+            { key: 'status', label: 'Status' },
+            { key: 'reason', label: 'Reason' },
+            { key: 'amount', label: 'Amount (NGN)', align: 'right' },
+          ],
+          rows: res.rows,
+          totals: { total_refunds: formatMoney(sumAmt) },
+        };
+      }
+
+      case 'dispensary-accountability': {
+        const res = await this.db.query(
+          `SELECT s.summary_number, dl.name AS dispensary_name, s.business_date,
+                  s.net_sales, s.cash_collected, s.closing_stock_selling_value, s.unit_supply_selling_value
+           FROM dispensary_eod_summaries s
+           JOIN locations dl ON dl.id = s.dispensary_id
+           ORDER BY s.business_date DESC LIMIT 100`,
+        );
+        const sumSales = res.rows.reduce((a, r: any) => addDec(a, r.net_sales), dec(0));
+        return {
+          title: 'Dispensary Accountability Report',
+          generatedAt: now,
+          filters,
+          columns: [
+            { key: 'summary_number', label: 'Summary No' },
+            { key: 'dispensary_name', label: 'Dispensary' },
+            { key: 'business_date', label: 'Date' },
+            { key: 'unit_supply_selling_value', label: 'Supplied (Sell)', align: 'right' },
+            { key: 'net_sales', label: 'Net Sales', align: 'right' },
+            { key: 'closing_stock_selling_value', label: 'Closing (Sell)', align: 'right' },
+          ],
+          rows: res.rows,
+          totals: { total_net_sales: formatMoney(sumSales) },
+        };
+      }
+
+      case 'unit-reconciliation': {
+        const res = await this.db.query(
+          `SELECT urs.statement_number, ua.name AS unit_a, ub.name AS unit_b,
+                  urs.period_start, urs.period_end, urs.net_balance_a_to_b, urs.status
+           FROM unit_reconciliation_statements urs
+           JOIN locations ua ON ua.id = urs.unit_a_id
+           JOIN locations ub ON ub.id = urs.unit_b_id
+           ORDER BY urs.created_at DESC LIMIT 100`,
+        );
+        return {
+          title: 'Unit-to-Unit Reconciliation Register',
+          generatedAt: now,
+          filters,
+          columns: [
+            { key: 'statement_number', label: 'Statement No' },
+            { key: 'unit_a', label: 'Unit A' },
+            { key: 'unit_b', label: 'Unit B' },
+            { key: 'net_balance_a_to_b', label: 'Net A→B (NGN)', align: 'right' },
+            { key: 'status', label: 'Status' },
+          ],
+          rows: res.rows,
+          totals: { statements: res.rows.length },
+        };
+      }
+
       default: {
         // Management Summary fallback covering consolidated KPIs
         const [stockVal, salesTot, openDisc] = await Promise.all([

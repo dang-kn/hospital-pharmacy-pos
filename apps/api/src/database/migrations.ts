@@ -1306,6 +1306,239 @@ CREATE TABLE IF NOT EXISTS sync_conflicts (
 CREATE INDEX IF NOT EXISTS idx_sync_conflicts_status ON sync_conflicts(status, location_id);
 `;
 
+const PHASE4_CLINICAL_CONTROLLED_SQL = `
+-- M9 Clinical, Inpatient, Ward Dispensing & Controlled Drug (DDA) Register
+CREATE TABLE IF NOT EXISTS patients (
+  id UUID PRIMARY KEY,
+  mrn TEXT UNIQUE NOT NULL,
+  full_name TEXT NOT NULL,
+  sex TEXT NOT NULL DEFAULT 'UNSPECIFIED' CHECK (sex IN ('MALE', 'FEMALE', 'OTHER', 'UNSPECIFIED')),
+  date_of_birth DATE,
+  phone_enc TEXT NOT NULL DEFAULT '',
+  address_enc TEXT NOT NULL DEFAULT '',
+  national_id_enc TEXT NOT NULL DEFAULT '',
+  encryption_key_id TEXT NOT NULL DEFAULT 'k1',
+  admission_status TEXT NOT NULL DEFAULT 'OUTPATIENT' CHECK (admission_status IN ('OUTPATIENT', 'INPATIENT', 'DISCHARGED')),
+  ward_location_id UUID REFERENCES locations(id),
+  bed_number TEXT NOT NULL DEFAULT '',
+  created_by UUID REFERENCES users(id),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_patients_name ON patients(full_name);
+CREATE INDEX IF NOT EXISTS idx_patients_ward ON patients(ward_location_id, admission_status);
+
+CREATE TABLE IF NOT EXISTS patient_allergies (
+  id UUID PRIMARY KEY,
+  patient_id UUID NOT NULL REFERENCES patients(id) ON DELETE CASCADE,
+  allergen_name TEXT NOT NULL,
+  generic_id UUID REFERENCES generics(id),
+  severity TEXT NOT NULL DEFAULT 'MODERATE' CHECK (severity IN ('MILD', 'MODERATE', 'SEVERE', 'ANAPHYLAXIS')),
+  reaction TEXT NOT NULL DEFAULT '',
+  recorded_by UUID NOT NULL REFERENCES users(id),
+  recorded_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_patient_allergies_patient ON patient_allergies(patient_id);
+
+CREATE TABLE IF NOT EXISTS prescriptions (
+  id UUID PRIMARY KEY,
+  rx_number TEXT UNIQUE NOT NULL,
+  patient_id UUID NOT NULL REFERENCES patients(id),
+  location_id UUID NOT NULL REFERENCES locations(id),
+  prescriber_name TEXT NOT NULL,
+  prescriber_licence TEXT NOT NULL DEFAULT '',
+  rx_type TEXT NOT NULL DEFAULT 'OUTPATIENT' CHECK (rx_type IN ('OUTPATIENT', 'INPATIENT', 'EMERGENCY')),
+  status TEXT NOT NULL CHECK (status IN ('DRAFT', 'PENDING_VERIFICATION', 'VERIFIED', 'REJECTED', 'PAID_RESERVED', 'DISPENSED', 'CANCELLED')),
+  verified_by UUID REFERENCES users(id),
+  verified_at TIMESTAMPTZ,
+  verification_notes TEXT NOT NULL DEFAULT '',
+  override_reason TEXT NOT NULL DEFAULT '',
+  sale_id UUID REFERENCES sales(id),
+  policy_snapshot JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_by UUID NOT NULL REFERENCES users(id),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_prescriptions_loc_status ON prescriptions(location_id, status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_prescriptions_patient ON prescriptions(patient_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS prescription_lines (
+  id UUID PRIMARY KEY,
+  prescription_id UUID NOT NULL REFERENCES prescriptions(id) ON DELETE CASCADE,
+  product_id UUID NOT NULL REFERENCES products(id),
+  pack_id UUID REFERENCES product_packs(id),
+  quantity_base NUMERIC(14,4) NOT NULL CHECK (quantity_base > 0),
+  dispensed_qty_base NUMERIC(14,4) NOT NULL DEFAULT 0,
+  directions TEXT NOT NULL DEFAULT '',
+  frequency TEXT NOT NULL DEFAULT '',
+  duration_days INTEGER,
+  allergy_overridden BOOLEAN NOT NULL DEFAULT FALSE,
+  duplicate_overridden BOOLEAN NOT NULL DEFAULT FALSE,
+  override_reason TEXT NOT NULL DEFAULT '',
+  reservation_id UUID REFERENCES stock_reservations(id)
+);
+
+CREATE TABLE IF NOT EXISTS medication_orders (
+  id UUID PRIMARY KEY,
+  order_number TEXT UNIQUE NOT NULL,
+  patient_id UUID NOT NULL REFERENCES patients(id),
+  ward_location_id UUID NOT NULL REFERENCES locations(id),
+  supplying_location_id UUID NOT NULL REFERENCES locations(id),
+  prescriber_name TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('ORDERED', 'PHARMACIST_REVIEWED', 'DISPENSED', 'PARTIALLY_RETURNED', 'COMPLETED', 'CANCELLED')),
+  reviewed_by UUID REFERENCES users(id),
+  reviewed_at TIMESTAMPTZ,
+  review_notes TEXT NOT NULL DEFAULT '',
+  policy_snapshot JSONB NOT NULL DEFAULT '{}'::jsonb,
+  created_by UUID NOT NULL REFERENCES users(id),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_med_orders_ward ON medication_orders(ward_location_id, status);
+
+CREATE TABLE IF NOT EXISTS medication_order_lines (
+  id UUID PRIMARY KEY,
+  medication_order_id UUID NOT NULL REFERENCES medication_orders(id) ON DELETE CASCADE,
+  product_id UUID NOT NULL REFERENCES products(id),
+  quantity_base NUMERIC(14,4) NOT NULL CHECK (quantity_base > 0),
+  dispensed_qty_base NUMERIC(14,4) NOT NULL DEFAULT 0,
+  administered_qty_base NUMERIC(14,4) NOT NULL DEFAULT 0,
+  returned_qty_base NUMERIC(14,4) NOT NULL DEFAULT 0,
+  directions TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS dispenses (
+  id UUID PRIMARY KEY,
+  dispense_number TEXT UNIQUE NOT NULL,
+  dispense_type TEXT NOT NULL CHECK (dispense_type IN ('OUTPATIENT_RX', 'INPATIENT_ORDER')),
+  patient_id UUID NOT NULL REFERENCES patients(id),
+  prescription_id UUID REFERENCES prescriptions(id),
+  medication_order_id UUID REFERENCES medication_orders(id),
+  sale_id UUID REFERENCES sales(id),
+  location_id UUID NOT NULL REFERENCES locations(id),
+  destination_ward_id UUID REFERENCES locations(id),
+  dispensed_by UUID NOT NULL REFERENCES users(id),
+  witness_user_id UUID REFERENCES users(id),
+  override_reason TEXT NOT NULL DEFAULT '',
+  dispensed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_dispenses_patient ON dispenses(patient_id, dispensed_at DESC);
+CREATE INDEX IF NOT EXISTS idx_dispenses_loc ON dispenses(location_id, dispensed_at DESC);
+
+DROP TRIGGER IF EXISTS trg_dispenses_immutable ON dispenses;
+CREATE TRIGGER trg_dispenses_immutable
+  BEFORE UPDATE OR DELETE ON dispenses
+  FOR EACH ROW EXECUTE FUNCTION prevent_row_mutation();
+
+CREATE TABLE IF NOT EXISTS dispense_lines (
+  id UUID PRIMARY KEY,
+  dispense_id UUID NOT NULL REFERENCES dispenses(id),
+  product_id UUID NOT NULL REFERENCES products(id),
+  batch_id UUID NOT NULL REFERENCES batches(id),
+  quantity_base NUMERIC(14,4) NOT NULL CHECK (quantity_base > 0),
+  stock_movement_id UUID NOT NULL REFERENCES stock_movement(id),
+  directions TEXT NOT NULL DEFAULT ''
+);
+
+DROP TRIGGER IF EXISTS trg_dispense_lines_immutable ON dispense_lines;
+CREATE TRIGGER trg_dispense_lines_immutable
+  BEFORE UPDATE OR DELETE ON dispense_lines
+  FOR EACH ROW EXECUTE FUNCTION prevent_row_mutation();
+
+CREATE TABLE IF NOT EXISTS medication_administrations (
+  id UUID PRIMARY KEY,
+  medication_order_id UUID NOT NULL REFERENCES medication_orders(id),
+  medication_order_line_id UUID NOT NULL REFERENCES medication_order_lines(id),
+  patient_id UUID NOT NULL REFERENCES patients(id),
+  ward_location_id UUID NOT NULL REFERENCES locations(id),
+  product_id UUID NOT NULL REFERENCES products(id),
+  batch_id UUID NOT NULL REFERENCES batches(id),
+  qty_administered_base NUMERIC(14,4) NOT NULL CHECK (qty_administered_base > 0),
+  stock_movement_id UUID NOT NULL REFERENCES stock_movement(id),
+  administered_by UUID NOT NULL REFERENCES users(id),
+  administered_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  notes TEXT NOT NULL DEFAULT ''
+);
+
+DROP TRIGGER IF EXISTS trg_med_admin_immutable ON medication_administrations;
+CREATE TRIGGER trg_med_admin_immutable
+  BEFORE UPDATE OR DELETE ON medication_administrations
+  FOR EACH ROW EXECUTE FUNCTION prevent_row_mutation();
+
+CREATE TABLE IF NOT EXISTS inpatient_returns (
+  id UUID PRIMARY KEY,
+  return_number TEXT UNIQUE NOT NULL,
+  medication_order_id UUID NOT NULL REFERENCES medication_orders(id),
+  medication_order_line_id UUID NOT NULL REFERENCES medication_order_lines(id),
+  patient_id UUID NOT NULL REFERENCES patients(id),
+  ward_location_id UUID NOT NULL REFERENCES locations(id),
+  pharmacy_location_id UUID NOT NULL REFERENCES locations(id),
+  product_id UUID NOT NULL REFERENCES products(id),
+  batch_id UUID NOT NULL REFERENCES batches(id),
+  qty_returned_base NUMERIC(14,4) NOT NULL CHECK (qty_returned_base > 0),
+  quarantine_movement_id UUID NOT NULL REFERENCES stock_movement(id),
+  status TEXT NOT NULL CHECK (status IN ('QUARANTINED', 'RESTOCKED', 'DESTROYED')),
+  disposition_movement_id UUID REFERENCES stock_movement(id),
+  returned_by UUID NOT NULL REFERENCES users(id),
+  inspected_by UUID REFERENCES users(id),
+  witness_user_id UUID REFERENCES users(id),
+  inspection_notes TEXT NOT NULL DEFAULT '',
+  returned_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  inspected_at TIMESTAMPTZ
+);
+
+CREATE TABLE IF NOT EXISTS ward_consumptions (
+  id UUID PRIMARY KEY,
+  consumption_number TEXT UNIQUE NOT NULL,
+  ward_location_id UUID NOT NULL REFERENCES locations(id),
+  product_id UUID NOT NULL REFERENCES products(id),
+  batch_id UUID NOT NULL REFERENCES batches(id),
+  qty_base NUMERIC(14,4) NOT NULL CHECK (qty_base > 0),
+  stock_movement_id UUID NOT NULL REFERENCES stock_movement(id),
+  recorded_by UUID NOT NULL REFERENCES users(id),
+  recorded_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  notes TEXT NOT NULL DEFAULT ''
+);
+
+DROP TRIGGER IF EXISTS trg_ward_consumptions_immutable ON ward_consumptions;
+CREATE TRIGGER trg_ward_consumptions_immutable
+  BEFORE UPDATE OR DELETE ON ward_consumptions
+  FOR EACH ROW EXECUTE FUNCTION prevent_row_mutation();
+
+-- Controlled Drug (DDA) Running Register: strictly append-only
+CREATE TABLE IF NOT EXISTS controlled_drug_register (
+  seq BIGSERIAL PRIMARY KEY,
+  id UUID UNIQUE NOT NULL,
+  entry_number TEXT UNIQUE NOT NULL,
+  location_id UUID NOT NULL REFERENCES locations(id),
+  product_id UUID NOT NULL REFERENCES products(id),
+  batch_id UUID NOT NULL REFERENCES batches(id),
+  stock_movement_id UUID NOT NULL REFERENCES stock_movement(id),
+  movement_type TEXT NOT NULL CHECK (movement_type IN ('RECEIPT', 'DISPENSE', 'ISSUE', 'RETURN', 'DESTRUCTION', 'ADJUSTMENT')),
+  patient_id UUID REFERENCES patients(id),
+  reference_number TEXT NOT NULL DEFAULT '',
+  qty_in_base NUMERIC(14,4) NOT NULL DEFAULT 0 CHECK (qty_in_base >= 0),
+  qty_out_base NUMERIC(14,4) NOT NULL DEFAULT 0 CHECK (qty_out_base >= 0),
+  balance_after_base NUMERIC(14,4) NOT NULL,
+  pharmacist_user_id UUID NOT NULL REFERENCES users(id),
+  witness_user_id UUID REFERENCES users(id),
+  notes TEXT NOT NULL DEFAULT '',
+  recorded_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_dda_register_loc_prod ON controlled_drug_register(location_id, product_id, seq DESC);
+
+DROP TRIGGER IF EXISTS trg_dda_register_immutable ON controlled_drug_register;
+CREATE TRIGGER trg_dda_register_immutable
+  BEFORE UPDATE OR DELETE ON controlled_drug_register
+  FOR EACH ROW EXECUTE FUNCTION prevent_row_mutation();
+`;
+
 export const MIGRATIONS: readonly MigrationSpec[] = [
   {
     version: '0001',
@@ -1331,5 +1564,10 @@ export const MIGRATIONS: readonly MigrationSpec[] = [
     version: '0005',
     name: 'walkin_eod_control_sync',
     sql: PHASE4_6_CONTROL_EOD_SYNC_SQL,
+  },
+  {
+    version: '0006',
+    name: 'phase4_clinical_controlled',
+    sql: PHASE4_CLINICAL_CONTROLLED_SQL,
   },
 ];

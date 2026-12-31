@@ -284,4 +284,74 @@ export class PrintService {
       escPosBase64: escPosBuffer.toString('base64'),
     };
   }
+
+  /**
+   * Generates printable Dispensing Labels (Spec Section 9):
+   * Patient, medicine, strength, directions, quantity, batch, expiry, date.
+   */
+  async printDispensingLabels(dispenseId: string, actor: LedgerActor) {
+    const dRes = await this.db.query<any>(
+      `SELECT d.*, pt.mrn, pt.full_name AS patient_name, l.name AS location_name, u.full_name AS dispensed_by_name
+       FROM dispenses d
+       JOIN patients pt ON pt.id = d.patient_id
+       JOIN locations l ON l.id = d.location_id
+       JOIN users u ON u.id = d.dispensed_by
+       WHERE d.id = $1`,
+      [dispenseId],
+    );
+    const disp = dRes.rows[0];
+    if (!disp) throw new NotFoundException('Dispense record not found.');
+
+    const linesRes = await this.db.query<any>(
+      `SELECT dl.*, p.brand_name, p.strength, b.lot_number, b.expiry_date
+       FROM dispense_lines dl
+       JOIN products p ON p.id = dl.product_id
+       JOIN batches b ON b.id = dl.batch_id
+       WHERE dl.dispense_id = $1`,
+      [dispenseId],
+    );
+
+    const hospitalProfile = await this.config.getValue<{ name?: string }>('GEN.HOSPITAL_PROFILE', null);
+    const job = await this.logPrintJob({
+      documentType: 'dispensing_label',
+      documentId: dispenseId,
+      documentNumber: disp.dispense_number,
+      format: 'LABEL',
+      actor,
+    });
+
+    const labels = linesRes.rows.map((ln) => {
+      const exp = ln.expiry_date ? String(ln.expiry_date).slice(0, 10) : 'N/A';
+      const dateStr = new Date(disp.dispensed_at).toISOString().slice(0, 10);
+      const text = [
+        (hospitalProfile?.name || 'GENERAL TEACHING HOSPITAL').toUpperCase(),
+        `${disp.location_name}${job.isDuplicate ? ` [DUPLICATE #${job.copyNumber}]` : ''}`,
+        `--------------------------------`,
+        `PATIENT: ${disp.patient_name} (${disp.mrn})`,
+        `MEDICINE: ${ln.brand_name} ${ln.strength || ''}`.trim(),
+        `QTY: ${Number(ln.quantity_base)}   BATCH: ${ln.lot_number}`,
+        `EXPIRY: ${exp}   DATE: ${dateStr}`,
+        `DIRECTIONS: ${ln.directions || 'Take as directed'}`,
+        `DISPENSED BY: ${disp.dispensed_by_name}`,
+        `KEEP OUT OF REACH OF CHILDREN`,
+      ].join('\n');
+      return {
+        productName: `${ln.brand_name} ${ln.strength || ''}`.trim(),
+        lotNumber: ln.lot_number,
+        expiryDate: exp,
+        quantityBase: Number(ln.quantity_base),
+        directions: ln.directions || 'Take as directed',
+        plainText: text,
+      };
+    });
+
+    return {
+      ...job,
+      dispenseNumber: disp.dispense_number,
+      patientName: disp.patient_name,
+      mrn: disp.mrn,
+      labels,
+      plainText: labels.map((l) => l.plainText).join('\n\n================================\n\n'),
+    };
+  }
 }

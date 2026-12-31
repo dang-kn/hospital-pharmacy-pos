@@ -632,6 +632,9 @@ export class OrderingService {
       for (let i = 0; i < issueLines.length; i++) {
         const il = issueLines[i]!;
         const recInput = lineInputMap.get(il.id);
+        if (recInput && (recInput.acceptedQtyBase === null || recInput.acceptedQtyBase === undefined)) {
+          throw new BadRequestException('acceptedQtyBase must be a valid non-negative number.');
+        }
         const accepted = recInput ? dec(recInput.acceptedQtyBase) : dec(il.qty_base);
         const shortQty = recInput ? dec(recInput.shortQtyBase ?? 0) : dec(0);
         const damagedQty = recInput ? dec(recInput.damagedQtyBase ?? 0) : dec(0);

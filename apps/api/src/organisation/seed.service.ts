@@ -268,6 +268,28 @@ export class SeedService implements OnModuleInit {
       roles: [{ roleCode: 'FO', locationId: null }],
     });
 
+    await ensureUser({
+      username: 'wardofficer',
+      fullName: 'Nurse Bola Ogunleye (Medical Ward A Officer)',
+      email: 'wardofficer@hospital.local',
+      password: 'ChangeMe123!',
+      defaultLocationId: wardMedId,
+      roles: [{ roleCode: 'WO', locationId: wardMedId }],
+    });
+
+    await ensureUser({
+      username: 'pharmacist2',
+      fullName: 'Pharm. Emeka Obi (Witness Pharmacist)',
+      email: 'pharmacist2@hospital.local',
+      password: 'ChangeMe123!',
+      defaultLocationId: opdDispId,
+      roles: [
+        { roleCode: 'PH', locationId: opdDispId },
+        { roleCode: 'PH', locationId: opdUnitId },
+        { roleCode: 'PH', locationId: wardMedId },
+      ],
+    });
+
     this.logger.log('Baseline hospital topology, virtual locations, settings, and roles ready.');
 
     return {
