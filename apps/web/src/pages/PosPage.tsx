@@ -8,9 +8,29 @@ import {
   CheckCircle2,
   Clock,
   Search,
+  Sliders,
+  WifiOff,
+  Send,
 } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import { apiRequest } from '../api/client';
 import { useAuth } from '../context/AuthContext';
+import { enqueueOfflineSale, saveOfflineCatalogSnapshot, getOfflineCatalogSnapshot } from '../offline/db';
+
+interface AvailableStockItem {
+  product_id: string;
+  sku: string;
+  brand_name: string;
+  generic_name: string;
+  strength: string;
+  base_unit: string;
+  control_class: string;
+  available_qty_base: string;
+  earliest_expiry: string | null;
+  unit_price: string | null;
+  pricingUnitName: string;
+  packs: Array<{ id: string; pack_name: string; units_per_pack: string }>;
+}
 
 interface CartLine {
   productId: string;
@@ -18,23 +38,29 @@ interface CartLine {
   brandName: string;
   strength: string;
   baseUnit: string;
+  availableQtyBase: number;
   packId: string | null;
   packLabel: string;
   unitsPerPack: number;
   quantity: number;
-  unitPrice: number;
+  baseUnitPrice: number;
   packs: Array<{ id: string; pack_name: string; units_per_pack: string }>;
 }
 
 export const PosPage: React.FC = () => {
-  const { user, locations } = useAuth();
-  const locationId = user?.activeLocationId || locations.find((l) => l.type === 'DISPENSARY')?.id || '';
+  const { user, locations, isOnline } = useAuth();
+  const locationId =
+    user?.activeLocationId || locations.find((l) => l.type === 'DISPENSARY')?.id || '';
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const [searchQuery, setSearchQuery] = useState('');
-  const [searchResults, setSearchResults] = useState<any[]>([]);
+  const [availableItems, setAvailableItems] = useState<AvailableStockItem[]>([]);
   const [cart, setCart] = useState<CartLine[]>([]);
-  const [customerName, setCustomerName] = useState('Walk-in Customer');
+
+  // Walk-in customer fields (Name + Sex)
+  const [customerName, setCustomerName] = useState('');
+  const [customerSex, setCustomerSex] = useState<'MALE' | 'FEMALE' | 'OTHER' | 'UNSPECIFIED'>('UNSPECIFIED');
+
   const [payMethod, setPayMethod] = useState<'CASH' | 'CARD' | 'TRANSFER'>('CASH');
   const [tendered, setTendered] = useState('');
   const [externalRef, setExternalRef] = useState('');
@@ -42,8 +68,12 @@ export const PosPage: React.FC = () => {
   const [openShift, setOpenShift] = useState<any | null>(null);
   const [shiftModal, setShiftModal] = useState<'OPEN' | 'CLOSE' | null>(null);
   const [floatOrCounted, setFloatOrCounted] = useState('5000.00');
+
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [posSettings, setPosSettings] = useState<Record<string, { value: unknown; source: string }> | null>(null);
+
   const [receiptModal, setReceiptModal] = useState<{
-    saleId: string;
+    saleId: string | null;
     receiptNumber: string;
     plainText: string;
     isDuplicate: boolean;
@@ -53,68 +83,108 @@ export const PosPage: React.FC = () => {
   const [success, setSuccess] = useState('');
   const [busy, setBusy] = useState(false);
 
-  const loadShift = useCallback(async () => {
-    if (!locationId) return;
-    try {
-      const res = await apiRequest<{ items: any[] }>(`/api/pos/shifts?locationId=${locationId}`);
-      const mine = res.items.find((s) => s.status === 'OPEN' && s.cashier_user_id === user?.userId);
-      setOpenShift(mine || null);
-    } catch {
-      // ignore
-    }
-  }, [locationId, user?.userId]);
-
-  useEffect(() => {
-    loadShift();
-  }, [loadShift]);
-
-  const addProductToCart = useCallback(
-    async (prod: any, matchedPackId: string | null = null) => {
+  const loadAvailableStock = useCallback(
+    async (q = '') => {
       if (!locationId) return;
-      setError('');
       try {
-        const priceRes = await apiRequest<{ unitPrice: string; packPrice: string | null }>(
-          `/api/pricing/resolve?locationId=${locationId}&productId=${prod.id}${matchedPackId ? `&packId=${matchedPackId}` : ''}`,
-        );
-        const pack = matchedPackId
-          ? (prod.packs || []).find((p: any) => p.id === matchedPackId)
-          : null;
-        const upp = pack ? Number(pack.units_per_pack) : 1;
-        const sellPrice =
-          pack && priceRes.packPrice
-            ? Number(priceRes.packPrice)
-            : Number(priceRes.unitPrice) * upp;
-
-        setCart((prev) => {
-          const idx = prev.findIndex((c) => c.productId === prod.id && c.packId === matchedPackId);
-          if (idx >= 0) {
-            return prev.map((c, i) => (i === idx ? { ...c, quantity: c.quantity + 1 } : c));
+        if (navigator.onLine) {
+          const res = await apiRequest<{ items: AvailableStockItem[] }>(
+            `/api/pos/available-stock?locationId=${locationId}${q ? `&q=${encodeURIComponent(q)}` : ''}`,
+          );
+          setAvailableItems(res.items);
+          if (!q) {
+            await saveOfflineCatalogSnapshot(locationId, res.items);
           }
-          return [
-            ...prev,
-            {
-              productId: prod.id,
-              sku: prod.sku,
-              brandName: prod.brand_name,
-              strength: prod.strength || '',
-              baseUnit: prod.base_unit,
-              packId: matchedPackId,
-              packLabel: pack ? pack.pack_name : prod.base_unit,
-              unitsPerPack: upp,
-              quantity: 1,
-              unitPrice: sellPrice,
-              packs: (prod.packs || []).filter((p: any) => p.is_active),
-            },
-          ];
-        });
+        } else {
+          const cached = await getOfflineCatalogSnapshot(locationId);
+          const lq = q.trim().toLowerCase();
+          setAvailableItems(
+            lq
+              ? cached.filter(
+                  (i) =>
+                    i.brand_name.toLowerCase().includes(lq) ||
+                    i.generic_name.toLowerCase().includes(lq) ||
+                    i.sku.toLowerCase().includes(lq),
+                )
+              : cached,
+          );
+        }
       } catch (err: any) {
-        setError(err.message);
+        const cached = await getOfflineCatalogSnapshot(locationId);
+        if (cached.length > 0) setAvailableItems(cached);
+        else setError(err.message);
       }
     },
     [locationId],
   );
 
-  // Spec Page 26: Keyboard shortcuts F2 (Search), F4 (Hold), F8 (Payment) + global barcode scanner capture
+  const loadShiftAndSettings = useCallback(async () => {
+    if (!locationId) return;
+    try {
+      const [shRes, cfgRes] = await Promise.all([
+        apiRequest<{ items: any[] }>(`/api/pos/shifts?locationId=${locationId}`),
+        apiRequest<{ settings: Record<string, { value: unknown; source: string }> }>(
+          `/api/pos/recommended-settings?locationId=${locationId}`,
+        ),
+      ]);
+      const mine = shRes.items.find((s) => s.status === 'OPEN' && s.cashier_user_id === user?.userId);
+      setOpenShift(mine || null);
+      setPosSettings(cfgRes.settings);
+    } catch {
+      // Offline fallback — keep cached view
+    }
+  }, [locationId, user?.userId]);
+
+  useEffect(() => {
+    loadAvailableStock('');
+    loadShiftAndSettings();
+  }, [loadAvailableStock, loadShiftAndSettings]);
+
+  const addAvailableItemToCart = useCallback((item: AvailableStockItem) => {
+    setError('');
+    if (!item.unit_price) {
+      setError(
+        `No active unit price set for ${item.brand_name} under ${item.pricingUnitName}. Ask the Unit Head to set its price.`,
+      );
+      return;
+    }
+    const maxAvail = Number(item.available_qty_base);
+    if (maxAvail <= 0) {
+      setError(`${item.brand_name} is out of available stock.`);
+      return;
+    }
+
+    setCart((prev) => {
+      const idx = prev.findIndex((c) => c.productId === item.product_id && c.packId === null);
+      if (idx >= 0) {
+        const current = prev[idx]!;
+        if ((current.quantity + 1) * current.unitsPerPack > maxAvail) {
+          setError(`Only ${maxAvail} ${item.base_unit}(s) available in stock.`);
+          return prev;
+        }
+        return prev.map((c, i) => (i === idx ? { ...c, quantity: c.quantity + 1 } : c));
+      }
+      return [
+        ...prev,
+        {
+          productId: item.product_id,
+          sku: item.sku,
+          brandName: item.brand_name,
+          strength: item.strength || '',
+          baseUnit: item.base_unit,
+          availableQtyBase: maxAvail,
+          packId: null,
+          packLabel: item.base_unit,
+          unitsPerPack: 1,
+          quantity: 1,
+          baseUnitPrice: Number(item.unit_price),
+          packs: item.packs || [],
+        },
+      ];
+    });
+  }, []);
+
+  // Keyboard shortcuts F2 (Search), F4 (Hold), F8 (Payment) + global scanner listener
   useEffect(() => {
     let scanBuffer = '';
     let lastKeyTime = 0;
@@ -136,7 +206,6 @@ export const PosPage: React.FC = () => {
         return;
       }
 
-      // Global hardware barcode scanner capture when focus is not inside an input
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       const now = Date.now();
@@ -146,14 +215,7 @@ export const PosPage: React.FC = () => {
       if (e.key === 'Enter' && scanBuffer.length >= 4) {
         const code = scanBuffer;
         scanBuffer = '';
-        try {
-          const found = await apiRequest<{ product: any; matchedPackId: string | null }>(
-            `/api/catalogue/products/barcode/${encodeURIComponent(code)}`,
-          );
-          if (found.product) await addProductToCart(found.product, found.matchedPackId);
-        } catch (err: any) {
-          setError(err.message);
-        }
+        await loadAvailableStock(code);
       } else if (e.key.length === 1) {
         scanBuffer += e.key;
       }
@@ -165,21 +227,47 @@ export const PosPage: React.FC = () => {
 
   const handleSearch = async (e: React.FormEvent) => {
     e.preventDefault();
-    setError('');
-    try {
-      const res = await apiRequest<{ items: any[] }>(
-        `/api/catalogue/products?q=${encodeURIComponent(searchQuery)}`,
-      );
-      setSearchResults(res.items);
-      if (res.items.length === 1) {
-        await addProductToCart(res.items[0]);
-      }
-    } catch (err: any) {
-      setError(err.message);
-    }
+    await loadAvailableStock(searchQuery);
   };
 
-  const total = cart.reduce((acc, c) => acc + c.quantity * c.unitPrice, 0);
+  const updateLineQuantity = (idx: number, nextQty: number) => {
+    setError('');
+    setCart((prev) =>
+      prev.map((c, i) => {
+        if (i !== idx) return c;
+        const safeQty = Math.max(1, nextQty);
+        if (safeQty * c.unitsPerPack > c.availableQtyBase) {
+          setError(
+            `Requested ${safeQty * c.unitsPerPack} ${c.baseUnit}(s) exceeds available stock (${c.availableQtyBase}) for ${c.brandName}.`,
+          );
+          return c;
+        }
+        return { ...c, quantity: safeQty };
+      }),
+    );
+  };
+
+  const updateLinePack = (idx: number, packId: string) => {
+    setError('');
+    setCart((prev) =>
+      prev.map((c, i) => {
+        if (i !== idx) return c;
+        if (!packId) {
+          return { ...c, packId: null, packLabel: c.baseUnit, unitsPerPack: 1 };
+        }
+        const pk = c.packs.find((p) => p.id === packId);
+        if (!pk) return c;
+        const upp = Number(pk.units_per_pack);
+        if (c.quantity * upp > c.availableQtyBase) {
+          setError(`Not enough available stock (${c.availableQtyBase}) for ${c.quantity} × ${pk.pack_name}.`);
+          return c;
+        }
+        return { ...c, packId: pk.id, packLabel: pk.pack_name, unitsPerPack: upp };
+      }),
+    );
+  };
+
+  const total = cart.reduce((acc, c) => acc + c.quantity * c.unitsPerPack * c.baseUnitPrice, 0);
   const tenderedNum = tendered ? Number(tendered) : total;
   const change = Math.max(0, tenderedNum - total);
 
@@ -189,7 +277,11 @@ export const PosPage: React.FC = () => {
     try {
       const res = await apiRequest<any>('/api/pos/held-sales', {
         method: 'POST',
-        body: { locationId, customerName, payload: { cart } },
+        body: {
+          locationId,
+          customerName: customerName.trim() || 'Walk-in Customer',
+          payload: { cart, customerSex },
+        },
       });
       setSuccess(`Sale held as ${res.hold_ref} (no stock reserved).`);
       setCart([]);
@@ -203,26 +295,45 @@ export const PosPage: React.FC = () => {
     setError('');
     setSuccess('');
     setBusy(true);
+
+    const payload = {
+      locationId,
+      shiftId: openShift?.id || null,
+      customerName: customerName.trim() || 'Walk-in Customer',
+      customerSex,
+      lines: cart.map((c) => ({
+        productId: c.productId,
+        packId: c.packId,
+        quantity: c.quantity,
+      })),
+      payments: [
+        {
+          method: payMethod,
+          amount: (tendered ? Number(tendered) : total).toFixed(2),
+          externalReference: externalRef,
+        },
+      ],
+    };
+
     try {
+      if (!navigator.onLine) {
+        const queued = await enqueueOfflineSale(locationId, payload);
+        setReceiptModal({
+          saleId: null,
+          receiptNumber: queued.offlineReceiptNumber,
+          plainText: `OFFLINE RECEIPT (QUEUED FOR SYNC)\nReceipt: ${queued.offlineReceiptNumber}\nCustomer: ${payload.customerName} (${customerSex})\nTotal: NGN ${total.toFixed(2)}\nPaid (${payMethod}): NGN ${(tendered ? Number(tendered) : total).toFixed(2)}`,
+          isDuplicate: false,
+        });
+        setCart([]);
+        setCustomerName('');
+        setTendered('');
+        setSuccess(`Offline sale queued (${queued.offlineReceiptNumber}). Will sync automatically when online.`);
+        return;
+      }
+
       const sale = await apiRequest<any>('/api/pos/sales', {
         method: 'POST',
-        body: {
-          locationId,
-          shiftId: openShift?.id || null,
-          customerName,
-          lines: cart.map((c) => ({
-            productId: c.productId,
-            packId: c.packId,
-            quantity: c.quantity,
-          })),
-          payments: [
-            {
-              method: payMethod,
-              amount: (tendered ? Number(tendered) : total).toFixed(2),
-              externalReference: externalRef,
-            },
-          ],
-        },
+        body: payload,
       });
       const receipt = await apiRequest<{ receiptNumber: string; plainText: string; isDuplicate: boolean }>(
         `/api/print/receipt/${sale.id}`,
@@ -234,9 +345,12 @@ export const PosPage: React.FC = () => {
         isDuplicate: receipt.isDuplicate,
       });
       setCart([]);
+      setCustomerName('');
+      setCustomerSex('UNSPECIFIED');
       setTendered('');
       setExternalRef('');
       setSuccess(`Completed sale ${sale.receipt_number}.`);
+      await loadAvailableStock(searchQuery);
     } catch (err: any) {
       setError(err.message);
     } finally {
@@ -245,7 +359,7 @@ export const PosPage: React.FC = () => {
   };
 
   const handleReprint = async () => {
-    if (!receiptModal) return;
+    if (!receiptModal?.saleId) return;
     const dup = await apiRequest<{ receiptNumber: string; plainText: string; isDuplicate: boolean }>(
       `/api/print/receipt/${receiptModal.saleId}`,
     );
@@ -274,8 +388,11 @@ export const PosPage: React.FC = () => {
           body: { countedCash: floatOrCounted },
         });
         setOpenShift(null);
+        const eodNote = res.eodSummary
+          ? ` End-of-Day summary ${res.eodSummary.summary_number} automatically sent to ${res.eodSummary.unit_name}.`
+          : '';
         setSuccess(
-          `Closed shift ${res.shift.shift_number}. Expected Cash: ₦${res.shift.expected_cash}, Variance: ₦${res.shift.cash_variance}.`,
+          `Closed shift ${res.shift.shift_number}. Expected Cash: ₦${res.shift.expected_cash}, Variance: ₦${res.shift.cash_variance}.${eodNote}`,
         );
       }
       setShiftModal(null);
@@ -284,18 +401,45 @@ export const PosPage: React.FC = () => {
     }
   };
 
+  const handleManualEodSend = async () => {
+    if (!locationId) return;
+    setError('');
+    try {
+      const res = await apiRequest<any>('/api/pos/eod-summaries/send', {
+        method: 'POST',
+        body: { dispensaryLocationId: locationId, shiftId: openShift?.id || null },
+      });
+      setSuccess(
+        `Sent End-of-Day Summary ${res.summary_number} to ${res.unit_name} (Net Sales: ₦${res.net_sales}, Unit Daily Supply: ${Number(res.unit_supply_qty_base)} units / ₦${res.unit_supply_selling_value}).`,
+      );
+    } catch (err: any) {
+      setError(err.message);
+    }
+  };
+
   return (
     <div>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12, marginBottom: 12 }}>
-        <h1 style={{ margin: 0 }}>Point of Sale (POS)</h1>
-        <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+        <h1 style={{ margin: 0 }}>Walk-In Outpatient Point of Sale</h1>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+          {!isOnline && (
+            <span className="badge badge-warning">
+              <WifiOff size={18} /> Offline Queue Active
+            </span>
+          )}
           <span className={`badge ${openShift ? 'badge-success' : 'badge-warning'}`}>
             <Clock size={18} />
-            {openShift ? `Shift Open: ${openShift.shift_number}` : 'No Open Shift'}
+            {openShift ? `Shift: ${openShift.shift_number}` : 'No Open Shift'}
           </span>
+          <button type="button" className="btn btn-sm" onClick={() => setSettingsOpen(true)}>
+            <Sliders size={18} /> POS Settings
+          </button>
+          <button type="button" className="btn btn-sm" onClick={handleManualEodSend}>
+            <Send size={18} /> Send EOD to Unit
+          </button>
           {openShift ? (
             <button type="button" className="btn btn-sm" onClick={() => setShiftModal('CLOSE')}>
-              Close Shift
+              Close Shift & Send EOD
             </button>
           ) : (
             <button type="button" className="btn btn-primary" onClick={() => setShiftModal('OPEN')}>
@@ -312,7 +456,7 @@ export const PosPage: React.FC = () => {
         </div>
       )}
 
-      {/* Spec Page 26: Left 65% search & sale lines, Right 35% patient, 40px total, payment methods & Take Payment */}
+      {/* Spec Page 26: 65% left (available stock search + editable cart) / 35% right (walk-in name, sex, total, payment) */}
       <div style={{ display: 'grid', gridTemplateColumns: '65fr 35fr', gap: 20, alignItems: 'start' }}>
         <div>
           <section className="panel">
@@ -321,39 +465,50 @@ export const PosPage: React.FC = () => {
                 ref={searchInputRef}
                 className="input"
                 value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Scan barcode anywhere or search brand / generic name (F2)..."
-                aria-label="Search medicine or scan barcode"
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  loadAvailableStock(e.target.value);
+                }}
+                placeholder="Search available stock by medicine name, generic, SKU, or barcode (F2)..."
+                aria-label="Search available stock"
               />
               <button type="submit" className="btn">
                 <Search size={20} /> Search
               </button>
             </form>
 
-            {searchResults.length > 0 && (
-              <div style={{ marginTop: 12, display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                {searchResults.slice(0, 8).map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => addProductToCart(p, null)}
-                  >
-                    + {p.brand_name} {p.strength} ({p.base_unit})
-                  </button>
-                ))}
+            <div style={{ marginTop: 12 }}>
+              <div className="secondary-text" style={{ marginBottom: 8 }}>
+                Showing medications currently in <strong>available stock</strong> at this dispensary ({availableItems.length}):
               </div>
-            )}
+              {availableItems.length === 0 ? (
+                <div className="secondary-text">No matching available stock at this dispensary.</div>
+              ) : (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                  {availableItems.slice(0, 12).map((item) => (
+                    <button
+                      key={item.product_id}
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => addAvailableItemToCart(item)}
+                    >
+                      + {item.brand_name} {item.strength} · Avail: {Number(item.available_qty_base)} ·{' '}
+                      {item.unit_price ? `₦${Number(item.unit_price).toFixed(2)}` : 'No Price'}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
           </section>
 
           <div className="table-wrap">
             <table className="data-table">
               <thead>
                 <tr>
-                  <th>Medicine</th>
-                  <th>Unit / Pack</th>
+                  <th>Medication</th>
+                  <th>Pack / Unit</th>
                   <th className="tabular-num">Qty</th>
-                  <th className="tabular-num">Price (Unit Set)</th>
+                  <th className="tabular-num">Price</th>
                   <th className="tabular-num">Amount</th>
                   <th></th>
                 </tr>
@@ -362,44 +517,65 @@ export const PosPage: React.FC = () => {
                 {cart.length === 0 ? (
                   <tr>
                     <td colSpan={6} className="secondary-text">
-                      Cart is empty. Scan a barcode or press F2 to search medicines.
+                      Select an available medication above or scan a barcode to start a walk-in sale.
                     </td>
                   </tr>
                 ) : (
-                  cart.map((line, idx) => (
-                    <tr key={`${line.productId}-${line.packId || 'base'}`}>
-                      <td>
-                        <strong>{line.brandName} {line.strength}</strong>
-                        <div className="secondary-text">{line.sku}</div>
-                      </td>
-                      <td>{line.packLabel}</td>
-                      <td className="tabular-num">
-                        <input
-                          type="number"
-                          min="1"
-                          className="input"
-                          style={{ width: 90, textAlign: 'right' }}
-                          value={line.quantity}
-                          onChange={(e) => {
-                            const nextQ = Math.max(1, Number(e.target.value) || 1);
-                            setCart((prev) => prev.map((c, i) => (i === idx ? { ...c, quantity: nextQ } : c)));
-                          }}
-                        />
-                      </td>
-                      <td className="tabular-num">₦{line.unitPrice.toFixed(2)}</td>
-                      <td className="tabular-num"><strong>₦{(line.quantity * line.unitPrice).toFixed(2)}</strong></td>
-                      <td>
-                        <button
-                          type="button"
-                          className="btn btn-sm btn-danger"
-                          aria-label="Remove item"
-                          onClick={() => setCart((prev) => prev.filter((_, i) => i !== idx))}
-                        >
-                          <Trash2 size={18} />
-                        </button>
-                      </td>
-                    </tr>
-                  ))
+                  cart.map((line, idx) => {
+                    const lineUnitPrice = line.baseUnitPrice * line.unitsPerPack;
+                    const lineTotal = line.quantity * lineUnitPrice;
+                    return (
+                      <tr key={`${line.productId}-${line.packId || 'base'}-${idx}`}>
+                        <td>
+                          <strong>{line.brandName} {line.strength}</strong>
+                          <div className="secondary-text">
+                            In Stock: {line.availableQtyBase} {line.baseUnit}
+                          </div>
+                        </td>
+                        <td>
+                          <select
+                            className="select"
+                            style={{ minWidth: 130 }}
+                            value={line.packId || ''}
+                            onChange={(e) => updateLinePack(idx, e.target.value)}
+                          >
+                            <option value="">{line.baseUnit} (×1)</option>
+                            {line.packs.map((pk) => (
+                              <option key={pk.id} value={pk.id}>
+                                {pk.pack_name} (×{Number(pk.units_per_pack)})
+                              </option>
+                            ))}
+                          </select>
+                        </td>
+                        <td className="tabular-num">
+                          <input
+                            type="number"
+                            min="1"
+                            max={Math.floor(line.availableQtyBase / line.unitsPerPack)}
+                            className="input"
+                            style={{ width: 92, textAlign: 'right' }}
+                            value={line.quantity}
+                            onChange={(e) => updateLineQuantity(idx, Number(e.target.value) || 1)}
+                            aria-label={`Quantity for ${line.brandName}`}
+                          />
+                        </td>
+                        <td className="tabular-num">₦{lineUnitPrice.toFixed(2)}</td>
+                        <td className="tabular-num">
+                          <strong>₦{lineTotal.toFixed(2)}</strong>
+                        </td>
+                        <td>
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-danger"
+                            aria-label="Remove item"
+                            onClick={() => setCart((prev) => prev.filter((_, i) => i !== idx))}
+                          >
+                            <Trash2 size={18} />
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>
@@ -407,14 +583,31 @@ export const PosPage: React.FC = () => {
         </div>
 
         <aside className="panel">
+          <h2 style={{ marginBottom: 12 }}>Walk-In Customer</h2>
           <div className="field">
-            <label htmlFor="pos-cust">Patient / Customer</label>
+            <label htmlFor="pos-cust">Customer Name</label>
             <input
               id="pos-cust"
               className="input"
               value={customerName}
               onChange={(e) => setCustomerName(e.target.value)}
+              placeholder="Enter walk-in customer name"
             />
+          </div>
+
+          <div className="field">
+            <label htmlFor="pos-sex">Sex</label>
+            <select
+              id="pos-sex"
+              className="select"
+              value={customerSex}
+              onChange={(e) => setCustomerSex(e.target.value as any)}
+            >
+              <option value="UNSPECIFIED">Select sex...</option>
+              <option value="FEMALE">Female</option>
+              <option value="MALE">Male</option>
+              <option value="OTHER">Other</option>
+            </select>
           </div>
 
           <div style={{ borderTop: '2px solid #6B7280', borderBottom: '2px solid #6B7280', padding: '14px 0', margin: '14px 0' }}>
@@ -449,7 +642,11 @@ export const PosPage: React.FC = () => {
               onChange={(e) => setTendered(e.target.value)}
               placeholder={total.toFixed(2)}
             />
-            {change > 0 && <div className="secondary-text">Change due: <strong>₦{change.toFixed(2)}</strong></div>}
+            {change > 0 && (
+              <div className="secondary-text">
+                Change due: <strong>₦{change.toFixed(2)}</strong>
+              </div>
+            )}
           </div>
 
           {payMethod !== 'CASH' && (
@@ -485,10 +682,47 @@ export const PosPage: React.FC = () => {
         </aside>
       </div>
 
+      {settingsOpen && (
+        <div className="modal-backdrop" role="dialog" aria-modal="true">
+          <div className="modal-box" style={{ maxWidth: 740 }}>
+            <h2>Active Recommended POS Settings</h2>
+            <p className="secondary-text">
+              Live database-backed policies governing this POS counter. Authorised administrators
+              can adjust any policy in the Settings Centre.
+            </p>
+            <div className="table-wrap">
+              <table className="data-table">
+                <thead>
+                  <tr><th>Policy Setting</th><th>Active Value</th><th>Source</th></tr>
+                </thead>
+                <tbody>
+                  {posSettings &&
+                    Object.entries(posSettings).map(([key, item]) => (
+                      <tr key={key}>
+                        <td><code>{key}</code></td>
+                        <td><strong>{typeof item.value === 'object' ? JSON.stringify(item.value) : String(item.value)}</strong></td>
+                        <td><span className="badge">{item.source}</span></td>
+                      </tr>
+                    ))}
+                </tbody>
+              </table>
+            </div>
+            <div className="modal-actions">
+              <Link to="/admin/settings" className="btn" style={{ textDecoration: 'none' }}>
+                Configure in Settings Centre
+              </Link>
+              <button type="button" className="btn btn-primary" onClick={() => setSettingsOpen(false)}>
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {shiftModal && (
         <div className="modal-backdrop" role="dialog" aria-modal="true">
           <div className="modal-box">
-            <h2>{shiftModal === 'OPEN' ? 'Open Cashier Shift' : 'Close Cashier Shift'}</h2>
+            <h2>{shiftModal === 'OPEN' ? 'Open Cashier Shift' : 'Close Shift & Send EOD to Unit'}</h2>
             <form onSubmit={handleShiftSubmit}>
               <div className="field">
                 <label htmlFor="sh-amt">
@@ -509,7 +743,7 @@ export const PosPage: React.FC = () => {
               <div className="modal-actions">
                 <button type="button" className="btn" onClick={() => setShiftModal(null)}>Cancel</button>
                 <button type="submit" className="btn btn-primary">
-                  <ShoppingCart size={20} /> {shiftModal === 'OPEN' ? 'Open Shift' : 'Close & Reconcile Cash'}
+                  <ShoppingCart size={20} /> {shiftModal === 'OPEN' ? 'Open Shift' : 'Close Shift & Transmit EOD'}
                 </button>
               </div>
             </form>
@@ -528,9 +762,11 @@ export const PosPage: React.FC = () => {
               {receiptModal.plainText}
             </pre>
             <div className="modal-actions">
-              <button type="button" className="btn" onClick={handleReprint}>
-                <Printer size={18} /> Reprint (Marked DUPLICATE)
-              </button>
+              {receiptModal.saleId && (
+                <button type="button" className="btn" onClick={handleReprint}>
+                  <Printer size={18} /> Reprint (Marked DUPLICATE)
+                </button>
+              )}
               <button type="button" className="btn btn-primary" onClick={() => setReceiptModal(null)}>
                 Done
               </button>

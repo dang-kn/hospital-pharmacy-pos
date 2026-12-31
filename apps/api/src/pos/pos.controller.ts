@@ -85,6 +85,7 @@ export class PosController {
       saleType?: 'OTC' | 'PRESCRIPTION' | 'CREDIT' | 'INSURANCE';
       patientId?: string | null;
       customerName?: string;
+      customerSex?: 'MALE' | 'FEMALE' | 'OTHER' | 'UNSPECIFIED';
       prescriptionId?: string | null;
       payerCode?: string | null;
       discountPercent?: number;
@@ -153,5 +154,61 @@ export class PosController {
   @RequirePermission(PERMISSIONS.REPORTS_VIEW)
   async accountability(@Query('locationId') locationId: string) {
     return this.pos.getDispensaryAccountabilityReport(locationId);
+  }
+
+  @Get('available-stock')
+  @RequirePermission(PERMISSIONS.INVENTORY_VIEW)
+  async availableStock(@Query('locationId') locationId: string, @Query('q') q?: string) {
+    return { items: await this.pos.searchAvailableStockForPos(locationId, q) };
+  }
+
+  @Get('recommended-settings')
+  @RequirePermission(PERMISSIONS.INVENTORY_VIEW)
+  async recommendedSettings(@Query('locationId') locationId: string) {
+    return { settings: await this.pos.getRecommendedPosSettings(locationId) };
+  }
+
+  @Get('eod-summaries')
+  @RequirePermission(PERMISSIONS.INVENTORY_VIEW)
+  async listEodSummaries(
+    @Query('unitId') unitId?: string,
+    @Query('dispensaryId') dispensaryId?: string,
+    @Query('businessDate') businessDate?: string,
+  ) {
+    return {
+      items: await this.pos.listEodSummaries({
+        unitId: unitId || undefined,
+        dispensaryId: dispensaryId || undefined,
+        businessDate: businessDate || undefined,
+      }),
+    };
+  }
+
+  @Post('eod-summaries/send')
+  @RequirePermission(PERMISSIONS.POS_SHIFT_OPERATE, 'dispensaryLocationId')
+  async sendEodSummary(
+    @Body() body: { dispensaryLocationId: string; shiftId?: string | null; businessDate?: string },
+    @Req() req: AuthenticatedRequest,
+  ) {
+    return this.pos.generateAndSendEodSummary({
+      ...body,
+      triggerSource: 'MANUAL_SEND',
+      actor: this.actorFrom(req),
+    });
+  }
+
+  @Post('eod-summaries/:id/acknowledge')
+  @RequirePermission(PERMISSIONS.POS_SHIFT_RECONCILE)
+  async acknowledgeEod(@Param('id') id: string, @Req() req: AuthenticatedRequest) {
+    return this.pos.acknowledgeEodSummary(id, this.actorFrom(req));
+  }
+
+  @Get('unit-daily-supply')
+  @RequirePermission(PERMISSIONS.INVENTORY_VIEW)
+  async unitDailySupply(
+    @Query('unitId') unitId: string,
+    @Query('businessDate') businessDate?: string,
+  ) {
+    return this.pos.getUnitDailySupplyReport(unitId, businessDate || undefined);
   }
 }

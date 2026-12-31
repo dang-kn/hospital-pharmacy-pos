@@ -1059,6 +1059,253 @@ CREATE TABLE IF NOT EXISTS receivables (
 );
 `;
 
+export const PHASE4_6_CONTROL_EOD_SYNC_SQL = `
+-- Walk-in POS customer sex attribute
+ALTER TABLE sales
+  ADD COLUMN IF NOT EXISTS customer_sex TEXT NOT NULL DEFAULT 'UNSPECIFIED'
+  CHECK (customer_sex IN ('MALE', 'FEMALE', 'OTHER', 'UNSPECIFIED'));
+
+-- Automated Dispensary -> Parent Unit End-of-Day Summary (Sales, Cash, Stock & Unit Daily Supply)
+CREATE TABLE IF NOT EXISTS dispensary_eod_summaries (
+  id UUID PRIMARY KEY,
+  summary_number TEXT UNIQUE NOT NULL,
+  dispensary_location_id UUID NOT NULL REFERENCES locations(id),
+  parent_unit_id UUID NOT NULL REFERENCES locations(id),
+  shift_id UUID REFERENCES cashier_shifts(id),
+  business_date DATE NOT NULL,
+  trigger_source TEXT NOT NULL CHECK (trigger_source IN ('SHIFT_CLOSE_AUTO', 'MANUAL_SEND')),
+  sales_count INTEGER NOT NULL DEFAULT 0,
+  gross_sales NUMERIC(14,2) NOT NULL DEFAULT 0,
+  total_discounts NUMERIC(14,2) NOT NULL DEFAULT 0,
+  total_refunds NUMERIC(14,2) NOT NULL DEFAULT 0,
+  net_sales NUMERIC(14,2) NOT NULL DEFAULT 0,
+  cash_collected NUMERIC(14,2) NOT NULL DEFAULT 0,
+  card_collected NUMERIC(14,2) NOT NULL DEFAULT 0,
+  transfer_collected NUMERIC(14,2) NOT NULL DEFAULT 0,
+  other_collected NUMERIC(14,2) NOT NULL DEFAULT 0,
+  expected_cash NUMERIC(14,2) NOT NULL DEFAULT 0,
+  counted_cash NUMERIC(14,2),
+  cash_variance NUMERIC(14,2),
+  closing_stock_qty_base NUMERIC(14,4) NOT NULL DEFAULT 0,
+  closing_stock_selling_value NUMERIC(14,2) NOT NULL DEFAULT 0,
+  unit_supply_qty_base NUMERIC(14,4) NOT NULL DEFAULT 0,
+  unit_supply_cost_value NUMERIC(14,2) NOT NULL DEFAULT 0,
+  unit_supply_selling_value NUMERIC(14,2) NOT NULL DEFAULT 0,
+  stock_snapshot JSONB NOT NULL DEFAULT '[]'::jsonb,
+  unit_supply_lines JSONB NOT NULL DEFAULT '[]'::jsonb,
+  sent_by UUID NOT NULL REFERENCES users(id),
+  sent_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  acknowledged_by UUID REFERENCES users(id),
+  acknowledged_at TIMESTAMPTZ
+);
+
+CREATE INDEX IF NOT EXISTS idx_eod_summaries_unit_date
+  ON dispensary_eod_summaries(parent_unit_id, business_date DESC);
+CREATE INDEX IF NOT EXISTS idx_eod_summaries_disp_date
+  ON dispensary_eod_summaries(dispensary_location_id, business_date DESC);
+
+-- M10 Stocktaking, Adjustments, Recalls & Supplier 3-Way Invoice Match
+CREATE TABLE IF NOT EXISTS stock_counts (
+  id UUID PRIMARY KEY,
+  count_number TEXT UNIQUE NOT NULL,
+  location_id UUID NOT NULL REFERENCES locations(id),
+  count_type TEXT NOT NULL CHECK (count_type IN ('FULL', 'CYCLE')),
+  is_blind BOOLEAN NOT NULL DEFAULT TRUE,
+  status TEXT NOT NULL CHECK (status IN ('IN_PROGRESS', 'COUNTED', 'VERIFIED', 'APPROVED', 'POSTED', 'CANCELLED')),
+  notes TEXT NOT NULL DEFAULT '',
+  started_by UUID NOT NULL REFERENCES users(id),
+  verified_by UUID REFERENCES users(id),
+  verified_at TIMESTAMPTZ,
+  approved_by UUID REFERENCES users(id),
+  approved_at TIMESTAMPTZ,
+  posted_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS stock_count_lines (
+  id UUID PRIMARY KEY,
+  count_id UUID NOT NULL REFERENCES stock_counts(id) ON DELETE CASCADE,
+  product_id UUID NOT NULL REFERENCES products(id),
+  batch_id UUID NOT NULL REFERENCES batches(id),
+  system_qty_base NUMERIC(14,4) NOT NULL DEFAULT 0,
+  counted_qty_base NUMERIC(14,4),
+  recount_qty_base NUMERIC(14,4),
+  variance_qty_base NUMERIC(14,4) NOT NULL DEFAULT 0,
+  unit_cost_base NUMERIC(14,4) NOT NULL DEFAULT 0,
+  variance_value NUMERIC(14,2) NOT NULL DEFAULT 0,
+  notes TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS stock_adjustments (
+  id UUID PRIMARY KEY,
+  adjustment_number TEXT UNIQUE NOT NULL,
+  location_id UUID NOT NULL REFERENCES locations(id),
+  stock_count_id UUID REFERENCES stock_counts(id),
+  adjustment_type TEXT NOT NULL CHECK (adjustment_type IN ('STOCKTAKE_VARIANCE', 'DAMAGE_WRITEOFF', 'EXPIRY_WRITEOFF', 'MANUAL_ADJUSTMENT')),
+  reason TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('PENDING_APPROVAL', 'POSTED', 'REJECTED')),
+  total_value_impact NUMERIC(14,2) NOT NULL DEFAULT 0,
+  created_by UUID NOT NULL REFERENCES users(id),
+  approved_by UUID REFERENCES users(id),
+  approved_at TIMESTAMPTZ,
+  posted_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS stock_adjustment_lines (
+  id UUID PRIMARY KEY,
+  adjustment_id UUID NOT NULL REFERENCES stock_adjustments(id) ON DELETE CASCADE,
+  product_id UUID NOT NULL REFERENCES products(id),
+  batch_id UUID NOT NULL REFERENCES batches(id),
+  source_state TEXT NOT NULL DEFAULT 'AVAILABLE',
+  delta_qty_base NUMERIC(14,4) NOT NULL,
+  unit_cost_base NUMERIC(14,4) NOT NULL DEFAULT 0,
+  movement_id UUID REFERENCES stock_movement(id)
+);
+
+CREATE TABLE IF NOT EXISTS batch_recalls (
+  id UUID PRIMARY KEY,
+  recall_number TEXT UNIQUE NOT NULL,
+  batch_id UUID NOT NULL REFERENCES batches(id),
+  product_id UUID NOT NULL REFERENCES products(id),
+  reason TEXT NOT NULL,
+  authority_ref TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL CHECK (status IN ('ACTIVE', 'CLOSED')),
+  trace_snapshot JSONB NOT NULL DEFAULT '{}'::jsonb,
+  initiated_by UUID NOT NULL REFERENCES users(id),
+  initiated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  closed_at TIMESTAMPTZ
+);
+
+CREATE TABLE IF NOT EXISTS supplier_invoices (
+  id UUID PRIMARY KEY,
+  invoice_number TEXT NOT NULL,
+  supplier_id UUID NOT NULL REFERENCES suppliers(id),
+  po_id UUID REFERENCES purchase_orders(id),
+  grn_id UUID REFERENCES grns(id),
+  invoice_date DATE NOT NULL DEFAULT CURRENT_DATE,
+  due_date DATE,
+  invoice_amount NUMERIC(14,2) NOT NULL CHECK (invoice_amount >= 0),
+  grn_expected_amount NUMERIC(14,2) NOT NULL DEFAULT 0,
+  variance_amount NUMERIC(14,2) NOT NULL DEFAULT 0,
+  match_status TEXT NOT NULL CHECK (match_status IN ('MATCHED', 'MISMATCH_HOLD', 'APPROVED_OVERRIDE', 'PAID')),
+  paid_amount NUMERIC(14,2) NOT NULL DEFAULT 0,
+  notes TEXT NOT NULL DEFAULT '',
+  created_by UUID NOT NULL REFERENCES users(id),
+  approved_by UUID REFERENCES users(id),
+  approved_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  UNIQUE (supplier_id, invoice_number)
+);
+
+CREATE TABLE IF NOT EXISTS supplier_payments (
+  id UUID PRIMARY KEY,
+  payment_ref TEXT UNIQUE NOT NULL,
+  supplier_invoice_id UUID NOT NULL REFERENCES supplier_invoices(id),
+  supplier_id UUID NOT NULL REFERENCES suppliers(id),
+  amount NUMERIC(14,2) NOT NULL CHECK (amount > 0),
+  payment_method TEXT NOT NULL,
+  external_ref TEXT NOT NULL DEFAULT '',
+  paid_by UUID NOT NULL REFERENCES users(id),
+  paid_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+DROP TRIGGER IF EXISTS trg_supplier_payments_immutable ON supplier_payments;
+CREATE TRIGGER trg_supplier_payments_immutable
+  BEFORE UPDATE OR DELETE ON supplier_payments
+  FOR EACH ROW EXECUTE FUNCTION prevent_row_mutation();
+
+-- M11 Unit-to-Unit Reconciliation & Month Close Freeze
+CREATE TABLE IF NOT EXISTS unit_reconciliation_statements (
+  id UUID PRIMARY KEY,
+  statement_number TEXT UNIQUE NOT NULL,
+  unit_a_id UUID NOT NULL REFERENCES locations(id),
+  unit_b_id UUID NOT NULL REFERENCES locations(id),
+  period_start DATE NOT NULL,
+  period_end DATE NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('DRAFT', 'DISPUTED', 'CONFIRMED_LOCKED')),
+  unit_a_confirmed_by UUID REFERENCES users(id),
+  unit_a_confirmed_at TIMESTAMPTZ,
+  unit_b_confirmed_by UUID REFERENCES users(id),
+  unit_b_confirmed_at TIMESTAMPTZ,
+  dispute_reason TEXT NOT NULL DEFAULT '',
+  net_balance_a_to_b NUMERIC(14,2) NOT NULL DEFAULT 0,
+  statement_payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+  prepared_by UUID NOT NULL REFERENCES users(id),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS stock_periods (
+  id UUID PRIMARY KEY,
+  period_key TEXT UNIQUE NOT NULL, -- YYYY-MM
+  start_date DATE NOT NULL,
+  end_date DATE NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('OPEN', 'CLOSED')),
+  closed_by UUID REFERENCES users(id),
+  closed_at TIMESTAMPTZ,
+  reopened_by UUID REFERENCES users(id),
+  reopened_at TIMESTAMPTZ,
+  notes TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS period_balances (
+  id UUID PRIMARY KEY,
+  period_id UUID NOT NULL REFERENCES stock_periods(id) ON DELETE CASCADE,
+  location_id UUID NOT NULL REFERENCES locations(id),
+  product_id UUID NOT NULL REFERENCES products(id),
+  batch_id UUID NOT NULL REFERENCES batches(id),
+  opening_qty_base NUMERIC(14,4) NOT NULL DEFAULT 0,
+  received_qty_base NUMERIC(14,4) NOT NULL DEFAULT 0,
+  transfers_in_qty_base NUMERIC(14,4) NOT NULL DEFAULT 0,
+  returns_in_qty_base NUMERIC(14,4) NOT NULL DEFAULT 0,
+  sales_qty_base NUMERIC(14,4) NOT NULL DEFAULT 0,
+  transfers_out_qty_base NUMERIC(14,4) NOT NULL DEFAULT 0,
+  returns_out_qty_base NUMERIC(14,4) NOT NULL DEFAULT 0,
+  writeoffs_qty_base NUMERIC(14,4) NOT NULL DEFAULT 0,
+  adjustments_qty_base NUMERIC(14,4) NOT NULL DEFAULT 0,
+  closing_qty_base NUMERIC(14,4) NOT NULL DEFAULT 0,
+  unit_cost_base NUMERIC(14,4) NOT NULL DEFAULT 0,
+  closing_cost_value NUMERIC(14,2) NOT NULL DEFAULT 0,
+  UNIQUE (period_id, location_id, product_id, batch_id)
+);
+
+-- M12 Offline Synchronisation & Conflict Exception Queue
+CREATE TABLE IF NOT EXISTS sync_operations (
+  id UUID PRIMARY KEY,
+  idempotency_key TEXT UNIQUE NOT NULL,
+  device_id UUID NOT NULL REFERENCES devices(id),
+  location_id UUID NOT NULL REFERENCES locations(id),
+  operation_type TEXT NOT NULL CHECK (operation_type IN ('POS_SALE', 'DRAFT_REQUISITION')),
+  client_created_at TIMESTAMPTZ NOT NULL,
+  payload JSONB NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('APPLIED', 'APPLIED_WITH_EXCEPTION', 'REJECTED')),
+  result_entity_id UUID,
+  error_message TEXT NOT NULL DEFAULT '',
+  processed_by UUID REFERENCES users(id),
+  processed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_sync_operations_device ON sync_operations(device_id, processed_at DESC);
+
+CREATE TABLE IF NOT EXISTS sync_conflicts (
+  id UUID PRIMARY KEY,
+  sync_operation_id UUID NOT NULL REFERENCES sync_operations(id),
+  device_id UUID NOT NULL REFERENCES devices(id),
+  location_id UUID NOT NULL REFERENCES locations(id),
+  conflict_type TEXT NOT NULL CHECK (conflict_type IN ('STOCK_SHORTFALL', 'PRICE_MISMATCH', 'LATE_MONTH_CLOSE', 'POLICY_VIOLATION')),
+  severity TEXT NOT NULL CHECK (severity IN ('WARNING', 'CRITICAL')),
+  details JSONB NOT NULL DEFAULT '{}'::jsonb,
+  status TEXT NOT NULL CHECK (status IN ('OPEN', 'RESOLVED')),
+  resolution_notes TEXT NOT NULL DEFAULT '',
+  resolved_by UUID REFERENCES users(id),
+  resolved_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_sync_conflicts_status ON sync_conflicts(status, location_id);
+`;
+
 export const MIGRATIONS: readonly MigrationSpec[] = [
   {
     version: '0001',
@@ -1079,5 +1326,10 @@ export const MIGRATIONS: readonly MigrationSpec[] = [
     version: '0004',
     name: 'phase3_pricing_pos',
     sql: PHASE3_PRICING_POS_SQL,
+  },
+  {
+    version: '0005',
+    name: 'walkin_eod_control_sync',
+    sql: PHASE4_6_CONTROL_EOD_SYNC_SQL,
   },
 ];

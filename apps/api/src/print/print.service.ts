@@ -237,7 +237,7 @@ export class PrintService {
     linesOut.push(hr);
     linesOut.push(`RECEIPT ${sale.receipt_number}`);
     linesOut.push(`Date: ${new Date(sale.completed_at).toLocaleString()}`);
-    linesOut.push(`Patient: ${sale.customer_name}`);
+    linesOut.push(`Customer: ${sale.customer_name}${sale.customer_sex && sale.customer_sex !== 'UNSPECIFIED' ? ` (${sale.customer_sex})` : ''}`);
     linesOut.push(`Cashier: ${sale.cashier_name}`);
     linesOut.push(hr);
     linesOut.push('Item                Qty   Price    Amount');

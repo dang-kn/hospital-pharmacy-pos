@@ -69,7 +69,7 @@ export const DashboardPage: React.FC = () => {
         <div className="panel-header">
           <h2 style={{ margin: 0 }}>Operational & Governance Modules</h2>
           <span className="badge badge-success">
-            <CheckCircle2 size={18} /> Phase 1 Active
+            <CheckCircle2 size={18} /> Operational
           </span>
         </div>
 

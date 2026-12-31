@@ -17,6 +17,9 @@ import {
   Truck,
   ShoppingCart,
   Tag,
+  BarChart3,
+  ClipboardCheck,
+  FileSpreadsheet,
 } from 'lucide-react';
 import { PERMISSIONS } from '@pharmacy/shared';
 import { useAuth } from '../context/AuthContext';
@@ -50,6 +53,12 @@ export const AppShell: React.FC = () => {
       visible: hasPermission(PERMISSIONS.POS_SALE_CREATE),
     },
     {
+      to: '/unit-eod',
+      label: 'EOD & Daily Supply',
+      icon: FileSpreadsheet,
+      visible: hasPermission(PERMISSIONS.INVENTORY_VIEW),
+    },
+    {
       to: '/prices',
       label: 'Prices',
       icon: Tag,
@@ -75,6 +84,18 @@ export const AppShell: React.FC = () => {
       label: 'Inventory & Ledger',
       icon: Boxes,
       visible: hasPermission(PERMISSIONS.INVENTORY_VIEW),
+    },
+    {
+      to: '/control',
+      label: 'Counts & Sync',
+      icon: ClipboardCheck,
+      visible: hasPermission(PERMISSIONS.INVENTORY_VIEW),
+    },
+    {
+      to: '/reports',
+      label: 'Reports & Export',
+      icon: BarChart3,
+      visible: hasPermission(PERMISSIONS.REPORTS_VIEW),
     },
     {
       to: '/catalogue',

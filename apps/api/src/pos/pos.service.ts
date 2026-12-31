@@ -183,7 +183,26 @@ export class PosService {
       );
     });
 
-    return this.getShiftReconciliation(input.shiftId);
+    // Automatically send Dispensary End-of-Day summary (sales, cash, stock & unit daily supply) to Parent Unit
+    const closedShift = await this.getShift(input.shiftId);
+    let eodSummary: Record<string, any> | null = null;
+    if (closedShift) {
+      const locRes = await this.db.query<{ type: string; parent_id: string | null }>(
+        'SELECT type, parent_id FROM locations WHERE id = $1',
+        [closedShift.location_id],
+      );
+      if (locRes.rows[0]?.type === 'DISPENSARY' && locRes.rows[0]?.parent_id) {
+        eodSummary = await this.generateAndSendEodSummary({
+          dispensaryLocationId: closedShift.location_id as string,
+          shiftId: input.shiftId,
+          triggerSource: 'SHIFT_CLOSE_AUTO',
+          actor: input.actor,
+        });
+      }
+    }
+
+    const recon = await this.getShiftReconciliation(input.shiftId);
+    return { ...recon, eodSummary };
   }
 
   async reconcileShift(shiftId: string, notes: string, actor: LedgerActor) {
@@ -309,6 +328,7 @@ export class PosService {
     saleType?: 'OTC' | 'PRESCRIPTION' | 'CREDIT' | 'INSURANCE';
     patientId?: string | null;
     customerName?: string;
+    customerSex?: 'MALE' | 'FEMALE' | 'OTHER' | 'UNSPECIFIED';
     prescriptionId?: string | null;
     payerCode?: string | null;
     discountPercent?: number;
@@ -585,13 +605,18 @@ export class PosService {
       );
 
       // 5. Insert immutable Sale row
+      const customerSex =
+        input.customerSex && ['MALE', 'FEMALE', 'OTHER', 'UNSPECIFIED'].includes(input.customerSex)
+          ? input.customerSex
+          : 'UNSPECIFIED';
+
       await tx.query(
         `INSERT INTO sales (
           id, receipt_number, location_id, unit_id, shift_id, device_id, sale_type,
-          patient_id, customer_name, prescription_id, subtotal, discount_amount, discount_reason,
+          patient_id, customer_name, customer_sex, prescription_id, subtotal, discount_amount, discount_reason,
           total_amount, paid_amount, change_amount, balance_due, price_list_version,
           is_offline_sale, offline_exception, policy_snapshot, cashier_user_id, idempotency_key
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21::jsonb,$22,$23)`,
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22::jsonb,$23,$24)`,
         [
           saleId,
           receiptNumber,
@@ -602,6 +627,7 @@ export class PosService {
           input.saleType ?? (input.prescriptionId ? 'PRESCRIPTION' : 'OTC'),
           input.patientId ?? null,
           input.customerName?.trim() || 'Walk-in Customer',
+          customerSex,
           input.prescriptionId ?? null,
           formatMoney(subtotal),
           formatMoney(discountAmount),
@@ -1184,6 +1210,477 @@ export class PosService {
           subDec(netMoneyCollected, subDec(actualSoldValue, refAgg.rows[0]!.refunded)),
         ),
       },
+    };
+  }
+
+  /**
+   * Search ONLY medications currently in AVAILABLE, non-expired stock at the dispensary,
+   * paired with live available base quantity, earliest FEFO expiry, active pack conversions,
+   * and authoritative parent-unit selling price.
+   */
+  async searchAvailableStockForPos(locationId: string, query?: string) {
+    const unit = await this.pricing.resolvePricingUnit(locationId);
+    const todayYmd = new Date().toISOString().slice(0, 10);
+    const q = query?.trim().toLowerCase() || '';
+
+    const params: unknown[] = [locationId, todayYmd, unit.id];
+    let searchClause = '';
+    if (q) {
+      params.push(`%${q}%`);
+      const idx = params.length;
+      params.push(q);
+      const exactIdx = params.length;
+      searchClause = `AND (
+        LOWER(p.brand_name) LIKE $${idx}
+        OR LOWER(g.name) LIKE $${idx}
+        OR LOWER(p.sku) LIKE $${idx}
+        OR EXISTS (SELECT 1 FROM product_barcodes pb WHERE pb.product_id = p.id AND LOWER(pb.barcode) = $${exactIdx})
+      )`;
+    }
+
+    const res = await this.db.query<{
+      product_id: string;
+      sku: string;
+      brand_name: string;
+      generic_name: string;
+      strength: string;
+      base_unit: string;
+      control_class: string;
+      available_qty_base: string;
+      earliest_expiry: string | Date | null;
+      unit_price: string | null;
+      price_version_id: string | null;
+    }>(
+      `SELECT p.id AS product_id, p.sku, p.brand_name, g.name AS generic_name, p.strength,
+              p.base_unit, p.control_class,
+              SUM(sb.quantity_base)::numeric(14,4)::text AS available_qty_base,
+              MIN(b.expiry_date) AS earliest_expiry,
+              pv.unit_price::numeric(14,2)::text AS unit_price,
+              pv.id AS price_version_id
+       FROM stock_balance sb
+       JOIN batches b ON b.id = sb.batch_id
+       JOIN products p ON p.id = sb.product_id
+       JOIN generics g ON g.id = p.generic_id
+       LEFT JOIN price_versions pv
+         ON pv.unit_id = $3 AND pv.product_id = p.id AND pv.pack_id IS NULL AND pv.status = 'ACTIVE'
+       WHERE sb.location_id = $1
+         AND sb.state = 'AVAILABLE'
+         AND sb.quantity_base > 0
+         AND b.status = 'ACTIVE'
+         AND (b.expiry_date IS NULL OR b.expiry_date >= $2::date)
+         AND p.is_active = TRUE
+         ${searchClause}
+       GROUP BY p.id, p.sku, p.brand_name, g.name, p.strength, p.base_unit, p.control_class, pv.unit_price, pv.id
+       ORDER BY p.brand_name ASC
+       LIMIT 60`,
+      params,
+    );
+
+    const out = [];
+    for (const row of res.rows) {
+      const packsRes = await this.db.query(
+        'SELECT id, pack_name, units_per_pack FROM product_packs WHERE product_id = $1 AND is_active = TRUE ORDER BY is_default DESC, units_per_pack ASC',
+        [row.product_id],
+      );
+      out.push({
+        ...row,
+        pricingUnitName: unit.name,
+        packs: packsRes.rows,
+      });
+    }
+    return out;
+  }
+
+  /**
+   * Returns live recommended POS operational settings for a dispensary workstation.
+   */
+  async getRecommendedPosSettings(locationId: string) {
+    const keys = [
+      'POS.PAY_CASH',
+      'POS.PAY_CARD',
+      'POS.PAY_TRANSFER',
+      'POS.PAY_INSURANCE',
+      'POS.CREDIT_SALES',
+      'POS.SPLIT_PAYMENTS',
+      'POS.DISCOUNTS',
+      'POS.REFUNDS',
+      'POS.SHIFTS',
+      'INV.FEFO_MODE',
+      'INV.NEGATIVE_STOCK',
+      'PRINT.THERMAL_WIDTH',
+      'PRINT.AUTO',
+      'SYNC.OFFLINE_MODE',
+    ];
+    return this.config.capturePolicySnapshot(locationId, keys);
+  }
+
+  /**
+   * Automatically generates and transmits an End-of-Day Summary (Sales, Cash, Stock, and
+   * Unit's Daily Stock Supply to Dispensary with total quantities & amounts) to the Parent Unit.
+   */
+  async generateAndSendEodSummary(input: {
+    dispensaryLocationId: string;
+    shiftId?: string | null;
+    businessDate?: string;
+    triggerSource: 'SHIFT_CLOSE_AUTO' | 'MANUAL_SEND';
+    actor: LedgerActor;
+  }): Promise<Record<string, any>> {
+    const businessDate = input.businessDate || new Date().toISOString().slice(0, 10);
+    const parentUnit = await this.pricing.resolvePricingUnit(input.dispensaryLocationId);
+
+    const summaryId = uuid();
+
+    await this.db.transaction(async (tx) => {
+      const summaryNumber = await this.numbering.nextNumber('SHF', input.dispensaryLocationId, tx);
+
+      // 1. Sales & Discounts for dispensary on businessDate
+      const salesAgg = await tx.query<{
+        cnt: number;
+        gross: string;
+        discounts: string;
+        net: string;
+        change_total: string;
+      }>(
+        `SELECT COUNT(*)::int AS cnt,
+                COALESCE(SUM(subtotal), 0)::numeric(14,2)::text AS gross,
+                COALESCE(SUM(discount_amount), 0)::numeric(14,2)::text AS discounts,
+                COALESCE(SUM(total_amount), 0)::numeric(14,2)::text AS net,
+                COALESCE(SUM(change_amount), 0)::numeric(14,2)::text AS change_total
+         FROM sales
+         WHERE location_id = $1 AND completed_at::date = $2::date`,
+        [input.dispensaryLocationId, businessDate],
+      );
+
+      // 2. Refunds on businessDate
+      const refAgg = await tx.query<{ total_ref: string; cash_ref: string }>(
+        `SELECT COALESCE(SUM(refund_amount), 0)::numeric(14,2)::text AS total_ref,
+                COALESCE(SUM(CASE WHEN refund_method = 'CASH' THEN refund_amount ELSE 0 END), 0)::numeric(14,2)::text AS cash_ref
+         FROM sale_returns_refunds
+         WHERE location_id = $1 AND status = 'COMPLETED' AND completed_at::date = $2::date`,
+        [input.dispensaryLocationId, businessDate],
+      );
+
+      // 3. Payments by method on businessDate
+      const payRows = await tx.query<{ method: string; total: string }>(
+        `SELECT method, COALESCE(SUM(amount), 0)::numeric(14,2)::text AS total
+         FROM payments
+         WHERE location_id = $1 AND received_at::date = $2::date
+         GROUP BY method`,
+        [input.dispensaryLocationId, businessDate],
+      );
+      const payMap = new Map(payRows.rows.map((r) => [r.method, dec(r.total)]));
+      const grossCash = payMap.get('CASH') ?? dec(0);
+      const netCashCollected = subDec(subDec(grossCash, salesAgg.rows[0]!.change_total), refAgg.rows[0]!.cash_ref);
+      const cardCollected = payMap.get('CARD') ?? dec(0);
+      const transferCollected = payMap.get('TRANSFER') ?? dec(0);
+      const otherCollected = addDec(payMap.get('INSURANCE') ?? dec(0), payMap.get('CREDIT') ?? dec(0));
+
+      // Shift cash audit if linked
+      let expectedCash = netCashCollected;
+      let countedCash: string | null = null;
+      let cashVariance: string | null = null;
+      if (input.shiftId) {
+        const shRes = await tx.query<{ expected_cash: string; counted_cash: string | null; cash_variance: string | null }>(
+          'SELECT expected_cash, counted_cash, cash_variance FROM cashier_shifts WHERE id = $1',
+          [input.shiftId],
+        );
+        if (shRes.rows[0]) {
+          expectedCash = dec(shRes.rows[0].expected_cash);
+          countedCash = shRes.rows[0].counted_cash;
+          cashVariance = shRes.rows[0].cash_variance;
+        }
+      }
+
+      // 4. Dispensary closing stock snapshot (at unit selling price)
+      const stockRows = await tx.query<{
+        product_id: string;
+        sku: string;
+        brand_name: string;
+        base_unit: string;
+        qty_base: string;
+        unit_price: string;
+      }>(
+        `SELECT p.id AS product_id, p.sku, p.brand_name, p.base_unit,
+                SUM(sb.quantity_base)::numeric(14,4)::text AS qty_base,
+                COALESCE(pv.unit_price, 0)::numeric(14,2)::text AS unit_price
+         FROM stock_balance sb
+         JOIN products p ON p.id = sb.product_id
+         LEFT JOIN price_versions pv
+           ON pv.unit_id = $2 AND pv.product_id = p.id AND pv.pack_id IS NULL AND pv.status = 'ACTIVE'
+         WHERE sb.location_id = $1 AND sb.state = 'AVAILABLE' AND sb.quantity_base > 0
+         GROUP BY p.id, p.sku, p.brand_name, p.base_unit, pv.unit_price
+         ORDER BY p.brand_name ASC`,
+        [input.dispensaryLocationId, parentUnit.id],
+      );
+
+      let closingQtyTotal = dec(0);
+      let closingSellingVal = dec(0);
+      const stockSnapshot = stockRows.rows.map((r) => {
+        const lineVal = mulDec(r.qty_base, r.unit_price);
+        closingQtyTotal = addDec(closingQtyTotal, r.qty_base);
+        closingSellingVal = addDec(closingSellingVal, lineVal);
+        return {
+          productId: r.product_id,
+          sku: r.sku,
+          brandName: r.brand_name,
+          baseUnit: r.base_unit,
+          closingQtyBase: r.qty_base,
+          unitSellingPrice: r.unit_price,
+          closingSellingValue: formatMoney(lineVal),
+        };
+      });
+
+      // 5. Parent Unit's Daily Stock Supply to this Dispensary (issued/received on businessDate)
+      const supplyRows = await tx.query<{
+        issue_number: string;
+        product_id: string;
+        sku: string;
+        brand_name: string;
+        lot_number: string;
+        expiry_date: string | Date | null;
+        qty_base: string;
+        unit_cost_base: string;
+        unit_selling_price: string;
+      }>(
+        `SELECT si.document_number AS issue_number, sil.product_id, p.sku, p.brand_name,
+                b.lot_number, b.expiry_date,
+                sil.qty_base::numeric(14,4)::text AS qty_base,
+                sil.unit_cost_base::numeric(14,4)::text AS unit_cost_base,
+                COALESCE(sil.unit_selling_price_at_issue, pv.unit_price, 0)::numeric(14,2)::text AS unit_selling_price
+         FROM stock_issue_lines sil
+         JOIN stock_issues si ON si.id = sil.issue_id
+         JOIN products p ON p.id = sil.product_id
+         JOIN batches b ON b.id = sil.batch_id
+         LEFT JOIN price_versions pv
+           ON pv.unit_id = $2 AND pv.product_id = p.id AND pv.pack_id IS NULL AND pv.status = 'ACTIVE'
+         WHERE si.to_location_id = $1
+           AND si.issued_at::date = $3::date
+         ORDER BY si.issued_at ASC`,
+        [input.dispensaryLocationId, parentUnit.id, businessDate],
+      );
+
+      let supplyQtyTotal = dec(0);
+      let supplyCostTotal = dec(0);
+      let supplySellingTotal = dec(0);
+      const unitSupplyLines = supplyRows.rows.map((r) => {
+        const lineCost = mulDec(r.qty_base, r.unit_cost_base);
+        const lineSell = mulDec(r.qty_base, r.unit_selling_price);
+        supplyQtyTotal = addDec(supplyQtyTotal, r.qty_base);
+        supplyCostTotal = addDec(supplyCostTotal, lineCost);
+        supplySellingTotal = addDec(supplySellingTotal, lineSell);
+        return {
+          issueNumber: r.issue_number,
+          productId: r.product_id,
+          sku: r.sku,
+          brandName: r.brand_name,
+          lotNumber: r.lot_number,
+          expiryDate: r.expiry_date ? String(r.expiry_date).slice(0, 10) : null,
+          qtyBase: r.qty_base,
+          unitCost: r.unit_cost_base,
+          lineCostAmount: formatMoney(lineCost),
+          unitSellingPrice: r.unit_selling_price,
+          lineSellingAmount: formatMoney(lineSell),
+        };
+      });
+
+      const netSales = subDec(salesAgg.rows[0]!.net, refAgg.rows[0]!.total_ref);
+
+      await tx.query(
+        `INSERT INTO dispensary_eod_summaries (
+          id, summary_number, dispensary_location_id, parent_unit_id, shift_id, business_date,
+          trigger_source, sales_count, gross_sales, total_discounts, total_refunds, net_sales,
+          cash_collected, card_collected, transfer_collected, other_collected,
+          expected_cash, counted_cash, cash_variance,
+          closing_stock_qty_base, closing_stock_selling_value,
+          unit_supply_qty_base, unit_supply_cost_value, unit_supply_selling_value,
+          stock_snapshot, unit_supply_lines, sent_by
+        ) VALUES (
+          $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25::jsonb,$26::jsonb,$27
+        )`,
+        [
+          summaryId,
+          `EOD-${summaryNumber}`,
+          input.dispensaryLocationId,
+          parentUnit.id,
+          input.shiftId ?? null,
+          businessDate,
+          input.triggerSource,
+          salesAgg.rows[0]!.cnt,
+          salesAgg.rows[0]!.gross,
+          salesAgg.rows[0]!.discounts,
+          refAgg.rows[0]!.total_ref,
+          formatMoney(netSales),
+          formatMoney(netCashCollected),
+          formatMoney(cardCollected),
+          formatMoney(transferCollected),
+          formatMoney(otherCollected),
+          formatMoney(expectedCash),
+          countedCash,
+          cashVariance,
+          formatQty(closingQtyTotal),
+          formatMoney(closingSellingVal),
+          formatQty(supplyQtyTotal),
+          formatMoney(supplyCostTotal),
+          formatMoney(supplySellingTotal),
+          JSON.stringify(stockSnapshot),
+          JSON.stringify(unitSupplyLines),
+          input.actor.userId,
+        ],
+      );
+
+      // Push automatic notification to Parent Unit Head (UH)
+      await tx.query(
+        `INSERT INTO notifications (id, recipient_role_code, location_id, severity, title, message, entity_type, entity_id)
+         VALUES ($1, 'UH', $2, 'INFO', $3, $4, 'dispensary_eod_summary', $5)`,
+        [
+          uuid(),
+          parentUnit.id,
+          `End-of-Day Summary (${businessDate})`,
+          `Net Sales: ₦${formatMoney(netSales)} | Cash: ₦${formatMoney(netCashCollected)} | Unit Daily Supply: ${Number(supplyQtyTotal)} base units (₦${formatMoney(supplySellingTotal)} selling / ₦${formatMoney(supplyCostTotal)} cost).`,
+          summaryId,
+        ],
+      );
+
+      await this.audit.record(
+        {
+          actorUserId: input.actor.userId,
+          actorUsername: input.actor.username,
+          actorRoles: input.actor.roles,
+          locationId: input.dispensaryLocationId,
+          action: 'EOD_SUMMARY_SENT_TO_UNIT',
+          entityType: 'dispensary_eod_summary',
+          entityId: summaryId,
+          outcome: 'SUCCESS',
+          ipAddress: input.actor.ipAddress,
+          metadata: {
+            parentUnitId: parentUnit.id,
+            businessDate,
+            triggerSource: input.triggerSource,
+            netSales: formatMoney(netSales),
+            unitSupplyQtyBase: formatQty(supplyQtyTotal),
+            unitSupplySellingValue: formatMoney(supplySellingTotal),
+          },
+        },
+        tx,
+      );
+    });
+
+    const res = await this.db.query(
+      `SELECT e.*, dl.name AS dispensary_name, dl.code AS dispensary_code,
+              ul.name AS unit_name, ul.code AS unit_code, u.full_name AS sent_by_name
+       FROM dispensary_eod_summaries e
+       JOIN locations dl ON dl.id = e.dispensary_location_id
+       JOIN locations ul ON ul.id = e.parent_unit_id
+       JOIN users u ON u.id = e.sent_by
+       WHERE e.id = $1`,
+      [summaryId],
+    );
+    return res.rows[0] as Record<string, any>;
+  }
+
+  async listEodSummaries(filters: { unitId?: string; dispensaryId?: string; businessDate?: string }) {
+    const clauses: string[] = [];
+    const params: unknown[] = [];
+    if (filters.unitId) {
+      params.push(filters.unitId);
+      clauses.push(`e.parent_unit_id = $${params.length}`);
+    }
+    if (filters.dispensaryId) {
+      params.push(filters.dispensaryId);
+      clauses.push(`e.dispensary_location_id = $${params.length}`);
+    }
+    if (filters.businessDate) {
+      params.push(filters.businessDate);
+      clauses.push(`e.business_date = $${params.length}::date`);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const res = await this.db.query(
+      `SELECT e.*, dl.name AS dispensary_name, dl.code AS dispensary_code,
+              ul.name AS unit_name, ul.code AS unit_code,
+              u.full_name AS sent_by_name, au.full_name AS acknowledged_by_name
+       FROM dispensary_eod_summaries e
+       JOIN locations dl ON dl.id = e.dispensary_location_id
+       JOIN locations ul ON ul.id = e.parent_unit_id
+       JOIN users u ON u.id = e.sent_by
+       LEFT JOIN users au ON au.id = e.acknowledged_by
+       ${where}
+       ORDER BY e.sent_at DESC LIMIT 100`,
+      params,
+    );
+    return res.rows;
+  }
+
+  async acknowledgeEodSummary(summaryId: string, actor: LedgerActor) {
+    await this.db.query(
+      `UPDATE dispensary_eod_summaries SET acknowledged_by = $1, acknowledged_at = NOW() WHERE id = $2`,
+      [actor.userId, summaryId],
+    );
+    const res = await this.db.query('SELECT * FROM dispensary_eod_summaries WHERE id = $1', [summaryId]);
+    return res.rows[0];
+  }
+
+  /**
+   * Unit's Daily Stock Supply to its Dispensaries — aggregated by dispensary & product with total quantities and amounts.
+   */
+  async getUnitDailySupplyReport(unitId: string, businessDate?: string) {
+    const dateStr = businessDate || new Date().toISOString().slice(0, 10);
+    const rows = await this.db.query<{
+      dispensary_id: string;
+      dispensary_name: string;
+      dispensary_code: string;
+      issue_number: string;
+      product_id: string;
+      sku: string;
+      brand_name: string;
+      lot_number: string;
+      qty_base: string;
+      unit_cost_base: string;
+      unit_selling_price: string;
+    }>(
+      `SELECT dl.id AS dispensary_id, dl.name AS dispensary_name, dl.code AS dispensary_code,
+              si.document_number AS issue_number, sil.product_id, p.sku, p.brand_name,
+              b.lot_number, sil.qty_base::numeric(14,4)::text AS qty_base,
+              sil.unit_cost_base::numeric(14,4)::text AS unit_cost_base,
+              COALESCE(sil.unit_selling_price_at_issue, pv.unit_price, 0)::numeric(14,2)::text AS unit_selling_price
+       FROM stock_issue_lines sil
+       JOIN stock_issues si ON si.id = sil.issue_id
+       JOIN locations dl ON dl.id = si.to_location_id
+       JOIN products p ON p.id = sil.product_id
+       JOIN batches b ON b.id = sil.batch_id
+       LEFT JOIN price_versions pv
+         ON pv.unit_id = $1 AND pv.product_id = p.id AND pv.pack_id IS NULL AND pv.status = 'ACTIVE'
+       WHERE si.from_location_id = $1
+         AND dl.type = 'DISPENSARY'
+         AND si.issued_at::date = $2::date
+       ORDER BY dl.name ASC, si.issued_at ASC`,
+      [unitId, dateStr],
+    );
+
+    let totalQtyBase = dec(0);
+    let totalCostAmount = dec(0);
+    let totalSellingAmount = dec(0);
+
+    const lines = rows.rows.map((r) => {
+      const costAmt = mulDec(r.qty_base, r.unit_cost_base);
+      const sellAmt = mulDec(r.qty_base, r.unit_selling_price);
+      totalQtyBase = addDec(totalQtyBase, r.qty_base);
+      totalCostAmount = addDec(totalCostAmount, costAmt);
+      totalSellingAmount = addDec(totalSellingAmount, sellAmt);
+      return {
+        ...r,
+        costAmount: formatMoney(costAmt),
+        sellingAmount: formatMoney(sellAmt),
+      };
+    });
+
+    return {
+      unitId,
+      businessDate: dateStr,
+      totalLines: lines.length,
+      totalQtyBase: formatQty(totalQtyBase),
+      totalCostAmount: formatMoney(totalCostAmount),
+      totalSellingAmount: formatMoney(totalSellingAmount),
+      lines,
     };
   }
 }

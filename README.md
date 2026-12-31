@@ -1,19 +1,17 @@
 # Hospital Pharmacy POS & Inventory Management System
 
-Standalone, multi-location hospital pharmacy management platform built as a strict Modular Monolith (`NestJS` + `PostgreSQL 16` + `React 19 PWA`).
+Standalone multi-location hospital pharmacy management platform built as a modular monolith with NestJS, PostgreSQL, and an offline-capable React PWA.
 
-**Repository:** https://github.com/dang-kn/hospital-pharmacy-pos  
-**Current Progress:** Phases 0–3 Complete and Verified (Foundation, Catalogue & Ledger, Store & Ordering, Unit Pricing & POS). See [CHANGELOG.md](CHANGELOG.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+## Core Capabilities
 
-## Architecture Highlights
+- **Multi-Location Hierarchy & Stock Ledger**: Hospital, Main Store, Pharmacy Units, Dispensaries, and Wards backed by an immutable double-entry PostgreSQL stock movement ledger with row-level locking, FEFO batch allocation, pack-to-unit conversions, reservations, and full ledger-to-balance rebuild verification.
+- **Database-Backed Configuration Engine**: 59 persistent operational policies with `Location → Parent Unit → System → Default` inheritance, validation, role-scoped edit governance, and immutable change history.
+- **Main Store Procurement & Departmental Ordering**: Supplier register, Purchase Orders with Segregation of Duties approval, GRNs, supplier returns, drug loans, 3-way supplier invoice matching, departmental requisitions, unit-to-unit transfers, in-transit receipt confirmation, discrepancy resolution, and immutable internal invoices.
+- **Unit Pricing & Walk-In Outpatient POS**: Unit-controlled dispensary pricing with Chief Pharmacist approval, high-speed 65/35 POS searching live available stock, walk-in customer name and sex recording, editable quantities and pack conversions, multi-method and split payments, returns to quarantine, cashier shifts, 80mm/58mm thermal receipts (`DUPLICATE` reprint tracking), and automated **Dispensary-to-Unit End-of-Day Summaries** with daily unit supply totals.
+- **Stock Control, Reporting & Month Close**: Blind stocktakes, threshold adjustments, near-expiry alerts, batch recalls, unit-to-unit reconciliation with dual unit-head lock, monthly stock reports with consolidated elimination, month close freeze, and server-side PDF & Excel exports.
+- **Offline-First POS & Synchronisation**: IndexedDB local catalogue/pricing/outbox persistence with device-allocated receipt number blocks, idempotent transaction replay, and supervisor conflict reconciliation.
 
-- **Single Source of Truth**: PostgreSQL with immutable append-only triggers on audit logs, setting history, stock ledger movements, payments, and posted documents.
-- **Configuration Engine**: Database-backed policy engine covering all 58+ operational settings with inheritance (`Location → Parent Unit → System → Default`), validation, history, and RBAC enforcement.
-- **Server-Enforced RBAC & Segregation of Duties**: 14 clinical, store, finance, and governance roles with operation + location scope and self-approval blocking.
-- **Clinical WCAG 2.2 AA Design System**: 18px base text, 100%/115%/130% per-user scaling, high-contrast solid surfaces, 48px/56px buttons, 52px tables, and bundled offline Inter typography.
-- **Cloud-First & LAN/Docker-Ready**: Connects to any Cloud PostgreSQL via `DATABASE_URL` (Neon, Supabase, Render, Railway, RDS), falls back to embedded persistent PostgreSQL (`PGlite`) for zero-setup local dev/testing, and includes `Dockerfile` + `docker-compose.yml` for future hospital LAN container deployment.
-
-## Quick Start
+## Setup & Local Development
 
 ```bash
 npm install
@@ -21,37 +19,22 @@ npm run build
 npm test
 ```
 
-### Cloud Hosting Configuration
+## Cloud Hosting Configuration
 
-Set environment variables (see `.env.example`):
+Configure environment variables from `.env.example`:
 
-- `DATABASE_URL=postgresql://...`
-- `PGSSLMODE=require`
-- `SESSION_SECRET=<random-64-hex>`
-- `PATIENT_ENCRYPTION_KEY=<random-64-hex>`
+- `DATABASE_URL` — PostgreSQL 16 connection string (leave blank locally to use embedded persistent PostgreSQL)
+- `PGSSLMODE` — `require` for managed cloud PostgreSQL
+- `SESSION_SECRET` — 64-character random hex secret
+- `PATIENT_ENCRYPTION_KEY` — 64-character random hex AES-256 key
 - `NODE_ENV=production`
 - `PORT=3001`
 
-Run migrations and start the monolith (serves both `/api/*` and the built React PWA):
+Run migrations and start the server (serves `/api/*` and the compiled React PWA):
 
 ```bash
 npm run db:migrate
 npm start
 ```
 
-### Starter Accounts (Development / Initial Seed)
-
-Default password: `ChangeMe123!` (change immediately in production):
-
-| Username | Role | Scope |
-| :--- | :--- | :--- |
-| `director` | PD (Pharmacy Director) | Hospital-wide |
-| `sysadmin` | SA (System Administrator) | Hospital-wide |
-| `chiefpharm` | CP (Chief Pharmacist) | Hospital-wide |
-| `storemgr` | SM (Main Store Manager) | Central Main Store |
-| `storeofficer` | SO (Main Store Officer) | Central Main Store |
-| `opdhead` | UH (Unit Head) | OPD Unit & Dispensary |
-| `pharmacist1` | PH (Pharmacist) | OPD Unit & Dispensary |
-| `cashier1` | CA (Cashier, Counter PIN `1234`) | OPD Main Dispensary |
-| `auditor` | AU (Inventory Auditor) | Hospital-wide |
-| `finance` | FO (Finance Officer) | Hospital-wide |
+Docker deployment manifests (`Dockerfile` and `docker-compose.yml`) and a cloud PaaS blueprint (`render.yaml`) are included for containerised or cloud rollouts.

@@ -12,6 +12,9 @@ import { OrderingModule } from './ordering/ordering.module';
 import { PricingModule } from './pricing/pricing.module';
 import { PosModule } from './pos/pos.module';
 import { PrintModule } from './print/print.module';
+import { ControlModule } from './control/control.module';
+import { ReportsModule } from './reports/reports.module';
+import { SyncModule } from './sync/sync.module';
 import { AuthRbacGuard } from './identity/auth.guard';
 import { RateLimitGuard } from './common/rate-limit.guard';
 import { IdempotencyInterceptor } from './common/idempotency.interceptor';
@@ -30,6 +33,9 @@ import { IdempotencyInterceptor } from './common/idempotency.interceptor';
     PricingModule,
     PosModule,
     PrintModule,
+    ControlModule,
+    ReportsModule,
+    SyncModule,
   ],
   providers: [
     { provide: APP_GUARD, useClass: RateLimitGuard },

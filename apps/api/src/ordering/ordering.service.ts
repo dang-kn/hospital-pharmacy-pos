@@ -487,10 +487,19 @@ export class OrderingService {
         for (let aIdx = 0; aIdx < plan.allocations.length; aIdx++) {
           const alloc = plan.allocations[aIdx]!;
           const issueLineId = uuid();
+          // UD-05: Record active unit selling price in force at issue when issuing from Unit -> Dispensary
+          const priceRes = await tx.query<{ unit_price: string }>(
+            `SELECT unit_price FROM price_versions
+             WHERE unit_id = $1 AND product_id = $2 AND pack_id IS NULL AND status = 'ACTIVE'
+             LIMIT 1`,
+            [req.supplying_location_id, rl.product_id],
+          );
+          const sellPriceAtIssue = priceRes.rows[0]?.unit_price ?? null;
+
           await tx.query(
-            `INSERT INTO stock_issue_lines (id, issue_id, requisition_line_id, product_id, batch_id, qty_base, unit_cost_base)
-             VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-            [issueLineId, issueId, rl.id, rl.product_id, alloc.batchId, alloc.quantityBase, alloc.unitCost],
+            `INSERT INTO stock_issue_lines (id, issue_id, requisition_line_id, product_id, batch_id, qty_base, unit_cost_base, unit_selling_price_at_issue)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+            [issueLineId, issueId, rl.id, rl.product_id, alloc.batchId, alloc.quantityBase, alloc.unitCost, sellPriceAtIssue],
           );
 
           await this.ledger.postMovement(
