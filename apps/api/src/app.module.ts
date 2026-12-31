@@ -9,6 +9,8 @@ import { CatalogueModule } from './catalogue/catalogue.module';
 import { LedgerModule } from './ledger/ledger.module';
 import { ProcurementModule } from './procurement/procurement.module';
 import { OrderingModule } from './ordering/ordering.module';
+import { PricingModule } from './pricing/pricing.module';
+import { PosModule } from './pos/pos.module';
 import { PrintModule } from './print/print.module';
 import { AuthRbacGuard } from './identity/auth.guard';
 import { RateLimitGuard } from './common/rate-limit.guard';
@@ -25,6 +27,8 @@ import { IdempotencyInterceptor } from './common/idempotency.interceptor';
     LedgerModule,
     ProcurementModule,
     OrderingModule,
+    PricingModule,
+    PosModule,
     PrintModule,
   ],
   providers: [

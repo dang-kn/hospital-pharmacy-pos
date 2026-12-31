@@ -833,6 +833,232 @@ CREATE TABLE IF NOT EXISTS print_jobs (
 CREATE INDEX IF NOT EXISTS idx_print_jobs_doc ON print_jobs(document_type, document_id);
 `;
 
+export const PHASE3_PRICING_POS_SQL = `
+-- M7 Pricing (Unit Dispensary Price Lists & Payer Tariffs)
+CREATE TABLE IF NOT EXISTS price_versions (
+  id UUID PRIMARY KEY,
+  unit_id UUID NOT NULL REFERENCES locations(id),
+  product_id UUID NOT NULL REFERENCES products(id),
+  pack_id UUID REFERENCES product_packs(id),
+  pack_price NUMERIC(14,2),
+  unit_price NUMERIC(14,2) NOT NULL CHECK (unit_price >= 0),
+  version_number INTEGER NOT NULL DEFAULT 1,
+  status TEXT NOT NULL CHECK (status IN ('PENDING_APPROVAL', 'ACTIVE', 'SUPERSEDED', 'REJECTED')),
+  effective_from TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  effective_to TIMESTAMPTZ,
+  below_cost_warning BOOLEAN NOT NULL DEFAULT FALSE,
+  reference_cost NUMERIC(14,4) NOT NULL DEFAULT 0,
+  set_by UUID NOT NULL REFERENCES users(id),
+  approved_by UUID REFERENCES users(id),
+  approved_at TIMESTAMPTZ,
+  reason TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_price_versions_one_active
+  ON price_versions (unit_id, product_id, COALESCE(pack_id, '00000000-0000-0000-0000-000000000000'::uuid))
+  WHERE status = 'ACTIVE';
+CREATE INDEX IF NOT EXISTS idx_price_versions_lookup ON price_versions(unit_id, product_id, status);
+
+CREATE TABLE IF NOT EXISTS payer_tariffs (
+  id UUID PRIMARY KEY,
+  payer_code TEXT NOT NULL,
+  payer_name TEXT NOT NULL,
+  product_id UUID NOT NULL REFERENCES products(id),
+  pack_id UUID REFERENCES product_packs(id),
+  unit_price NUMERIC(14,2) NOT NULL CHECK (unit_price >= 0),
+  pack_price NUMERIC(14,2),
+  effective_from TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  effective_to TIMESTAMPTZ,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
+  created_by UUID REFERENCES users(id),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- M8 POS & Finance
+CREATE TABLE IF NOT EXISTS cashier_shifts (
+  id UUID PRIMARY KEY,
+  shift_number TEXT UNIQUE NOT NULL,
+  location_id UUID NOT NULL REFERENCES locations(id),
+  cashier_user_id UUID NOT NULL REFERENCES users(id),
+  device_id UUID REFERENCES devices(id),
+  status TEXT NOT NULL CHECK (status IN ('OPEN', 'CLOSED', 'RECONCILED')),
+  opening_float NUMERIC(14,2) NOT NULL DEFAULT 0 CHECK (opening_float >= 0),
+  expected_cash NUMERIC(14,2) NOT NULL DEFAULT 0,
+  counted_cash NUMERIC(14,2),
+  cash_variance NUMERIC(14,2),
+  total_sales NUMERIC(14,2) NOT NULL DEFAULT 0,
+  total_refunds NUMERIC(14,2) NOT NULL DEFAULT 0,
+  notes TEXT NOT NULL DEFAULT '',
+  opened_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  closed_at TIMESTAMPTZ,
+  closed_by UUID REFERENCES users(id),
+  reconciled_by UUID REFERENCES users(id),
+  reconciled_at TIMESTAMPTZ
+);
+
+CREATE INDEX IF NOT EXISTS idx_cashier_shifts_loc ON cashier_shifts(location_id, cashier_user_id, status);
+
+CREATE TABLE IF NOT EXISTS sales (
+  id UUID PRIMARY KEY,
+  receipt_number TEXT UNIQUE NOT NULL,
+  location_id UUID NOT NULL REFERENCES locations(id),
+  unit_id UUID NOT NULL REFERENCES locations(id),
+  shift_id UUID REFERENCES cashier_shifts(id),
+  device_id UUID REFERENCES devices(id),
+  sale_type TEXT NOT NULL DEFAULT 'OTC' CHECK (sale_type IN ('OTC', 'PRESCRIPTION', 'CREDIT', 'INSURANCE')),
+  patient_id UUID,
+  customer_name TEXT NOT NULL DEFAULT 'Walk-in Customer',
+  prescription_id UUID,
+  subtotal NUMERIC(14,2) NOT NULL DEFAULT 0,
+  discount_amount NUMERIC(14,2) NOT NULL DEFAULT 0,
+  discount_reason TEXT NOT NULL DEFAULT '',
+  total_amount NUMERIC(14,2) NOT NULL DEFAULT 0,
+  paid_amount NUMERIC(14,2) NOT NULL DEFAULT 0,
+  change_amount NUMERIC(14,2) NOT NULL DEFAULT 0,
+  balance_due NUMERIC(14,2) NOT NULL DEFAULT 0,
+  price_list_version TEXT NOT NULL DEFAULT '',
+  is_offline_sale BOOLEAN NOT NULL DEFAULT FALSE,
+  offline_exception BOOLEAN NOT NULL DEFAULT FALSE,
+  policy_snapshot JSONB NOT NULL DEFAULT '{}'::jsonb,
+  cashier_user_id UUID NOT NULL REFERENCES users(id),
+  idempotency_key TEXT UNIQUE,
+  completed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_sales_loc_date ON sales(location_id, completed_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sales_shift ON sales(shift_id);
+
+-- Completed sales are strictly immutable (no role may edit or delete)
+DROP TRIGGER IF EXISTS trg_sales_immutable ON sales;
+CREATE TRIGGER trg_sales_immutable
+  BEFORE UPDATE OR DELETE ON sales
+  FOR EACH ROW EXECUTE FUNCTION prevent_row_mutation();
+
+CREATE TABLE IF NOT EXISTS sale_lines (
+  id UUID PRIMARY KEY,
+  sale_id UUID NOT NULL REFERENCES sales(id),
+  product_id UUID NOT NULL REFERENCES products(id),
+  pack_id UUID REFERENCES product_packs(id),
+  pack_conversion_used NUMERIC(14,4) NOT NULL DEFAULT 1,
+  quantity_sold NUMERIC(14,4) NOT NULL CHECK (quantity_sold > 0),
+  quantity_base NUMERIC(14,4) NOT NULL CHECK (quantity_base > 0),
+  price_version_id UUID REFERENCES price_versions(id),
+  unit_price NUMERIC(14,2) NOT NULL,
+  line_subtotal NUMERIC(14,2) NOT NULL,
+  line_discount NUMERIC(14,2) NOT NULL DEFAULT 0,
+  line_total NUMERIC(14,2) NOT NULL
+);
+
+DROP TRIGGER IF EXISTS trg_sale_lines_immutable ON sale_lines;
+CREATE TRIGGER trg_sale_lines_immutable
+  BEFORE UPDATE OR DELETE ON sale_lines
+  FOR EACH ROW EXECUTE FUNCTION prevent_row_mutation();
+
+CREATE TABLE IF NOT EXISTS sale_line_batches (
+  id UUID PRIMARY KEY,
+  sale_line_id UUID NOT NULL REFERENCES sale_lines(id),
+  batch_id UUID NOT NULL REFERENCES batches(id),
+  qty_base NUMERIC(14,4) NOT NULL CHECK (qty_base > 0),
+  unit_cost_base NUMERIC(14,4) NOT NULL DEFAULT 0,
+  movement_id UUID NOT NULL REFERENCES stock_movement(id)
+);
+
+DROP TRIGGER IF EXISTS trg_sale_line_batches_immutable ON sale_line_batches;
+CREATE TRIGGER trg_sale_line_batches_immutable
+  BEFORE UPDATE OR DELETE ON sale_line_batches
+  FOR EACH ROW EXECUTE FUNCTION prevent_row_mutation();
+
+CREATE TABLE IF NOT EXISTS payments (
+  id UUID PRIMARY KEY,
+  payment_ref TEXT UNIQUE NOT NULL,
+  sale_id UUID NOT NULL REFERENCES sales(id),
+  shift_id UUID REFERENCES cashier_shifts(id),
+  location_id UUID NOT NULL REFERENCES locations(id),
+  method TEXT NOT NULL CHECK (method IN ('CASH', 'CARD', 'TRANSFER', 'INSURANCE', 'CREDIT')),
+  amount NUMERIC(14,2) NOT NULL CHECK (amount > 0),
+  external_reference TEXT NOT NULL DEFAULT '',
+  payer_auth_code TEXT NOT NULL DEFAULT '',
+  received_by UUID NOT NULL REFERENCES users(id),
+  received_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_payments_shift ON payments(shift_id);
+CREATE INDEX IF NOT EXISTS idx_payments_sale ON payments(sale_id);
+
+DROP TRIGGER IF EXISTS trg_payments_immutable ON payments;
+CREATE TRIGGER trg_payments_immutable
+  BEFORE UPDATE OR DELETE ON payments
+  FOR EACH ROW EXECUTE FUNCTION prevent_row_mutation();
+
+CREATE TABLE IF NOT EXISTS sale_returns_refunds (
+  id UUID PRIMARY KEY,
+  refund_number TEXT UNIQUE NOT NULL,
+  sale_id UUID NOT NULL REFERENCES sales(id),
+  shift_id UUID REFERENCES cashier_shifts(id),
+  location_id UUID NOT NULL REFERENCES locations(id),
+  reason TEXT NOT NULL,
+  refund_method TEXT NOT NULL CHECK (refund_method IN ('CASH', 'CARD', 'TRANSFER', 'CREDIT_NOTE')),
+  refund_amount NUMERIC(14,2) NOT NULL CHECK (refund_amount > 0),
+  status TEXT NOT NULL CHECK (status IN ('PENDING_APPROVAL', 'COMPLETED', 'REJECTED')),
+  requested_by UUID NOT NULL REFERENCES users(id),
+  approved_by UUID REFERENCES users(id),
+  approved_at TIMESTAMPTZ,
+  completed_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS sale_return_lines (
+  id UUID PRIMARY KEY,
+  refund_id UUID NOT NULL REFERENCES sale_returns_refunds(id) ON DELETE CASCADE,
+  sale_line_id UUID NOT NULL REFERENCES sale_lines(id),
+  product_id UUID NOT NULL REFERENCES products(id),
+  batch_id UUID NOT NULL REFERENCES batches(id),
+  qty_base NUMERIC(14,4) NOT NULL CHECK (qty_base > 0),
+  refund_amount NUMERIC(14,2) NOT NULL CHECK (refund_amount >= 0),
+  movement_id UUID REFERENCES stock_movement(id)
+);
+
+CREATE TABLE IF NOT EXISTS held_sales (
+  id UUID PRIMARY KEY,
+  hold_ref TEXT UNIQUE NOT NULL,
+  location_id UUID NOT NULL REFERENCES locations(id),
+  user_id UUID NOT NULL REFERENCES users(id),
+  customer_name TEXT NOT NULL DEFAULT 'Walk-in Customer',
+  payload JSONB NOT NULL,
+  reserves_stock BOOLEAN NOT NULL DEFAULT FALSE,
+  status TEXT NOT NULL CHECK (status IN ('HELD', 'RESUMED', 'CANCELLED')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS quotations (
+  id UUID PRIMARY KEY,
+  quote_number TEXT UNIQUE NOT NULL,
+  location_id UUID NOT NULL REFERENCES locations(id),
+  customer_name TEXT NOT NULL DEFAULT 'Walk-in Customer',
+  total_amount NUMERIC(14,2) NOT NULL DEFAULT 0,
+  valid_until DATE,
+  payload JSONB NOT NULL,
+  created_by UUID NOT NULL REFERENCES users(id),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS receivables (
+  id UUID PRIMARY KEY,
+  sale_id UUID UNIQUE NOT NULL REFERENCES sales(id),
+  patient_id UUID,
+  customer_name TEXT NOT NULL,
+  location_id UUID NOT NULL REFERENCES locations(id),
+  original_amount NUMERIC(14,2) NOT NULL,
+  paid_amount NUMERIC(14,2) NOT NULL DEFAULT 0,
+  balance_due NUMERIC(14,2) NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('OPEN', 'PARTIAL', 'SETTLED')),
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+`;
+
 export const MIGRATIONS: readonly MigrationSpec[] = [
   {
     version: '0001',
@@ -848,5 +1074,10 @@ export const MIGRATIONS: readonly MigrationSpec[] = [
     version: '0003',
     name: 'phase2_store_ordering',
     sql: PHASE2_STORE_ORDERING_SQL,
+  },
+  {
+    version: '0004',
+    name: 'phase3_pricing_pos',
+    sql: PHASE3_PRICING_POS_SQL,
   },
 ];

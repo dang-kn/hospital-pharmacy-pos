@@ -15,6 +15,8 @@ import {
   Boxes,
   ClipboardList,
   Truck,
+  ShoppingCart,
+  Tag,
 } from 'lucide-react';
 import { PERMISSIONS } from '@pharmacy/shared';
 import { useAuth } from '../context/AuthContext';
@@ -41,6 +43,18 @@ export const AppShell: React.FC = () => {
 
   const navItems = [
     { to: '/', label: 'Home', icon: Home, visible: true },
+    {
+      to: '/pos',
+      label: 'Sell (POS)',
+      icon: ShoppingCart,
+      visible: hasPermission(PERMISSIONS.POS_SALE_CREATE),
+    },
+    {
+      to: '/prices',
+      label: 'Prices',
+      icon: Tag,
+      visible: hasPermission(PERMISSIONS.PRICING_VIEW),
+    },
     {
       to: '/orders',
       label: 'Orders & Transfers',

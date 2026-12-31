@@ -2,6 +2,27 @@
 
 All notable changes and phased deliverables for the Hospital Pharmacy POS & Inventory Management System.
 
+## [0.4.0-phase3] - 2026-12-31 — Phase 3: Unit Pricing (M7) & POS / Finance (M8)
+
+### Added
+- **PostgreSQL Migration (`0004_phase3_pricing_pos`)**:
+  - Pricing tables: `price_versions` (partial unique index guarantees at most one `ACTIVE` price per unit/product/pack) and `payer_tariffs`.
+  - POS & Finance tables: `cashier_shifts`, immutable `sales`, immutable `sale_lines`, immutable `sale_line_batches`, immutable `payments` (all protected by PostgreSQL `BEFORE UPDATE OR DELETE` immutability triggers), `sale_returns_refunds`, `sale_return_lines`, `held_sales`, `quotations`, and `receivables`.
+- **M7 Unit Pricing (`PricingService` & `/api/pricing/*`)**:
+  - Unit-level dispensary price lists with versioned effective dates, below-cost policy (`PRICE.BELOW_COST`: `ALLOW` / `WARN` / `BLOCK`), Chief Pharmacist approval workflow (`PRICE.CHANGE_APPROVAL`) with SoD, optional payer tariff override (`PRICE.PAYER_TARIFF_OVERRIDE`), and strict server-side price resolution.
+- **M8 POS & Finance (`PosService` & `/api/pos/*`)**:
+  - Cashier shifts (open float, close count, expected cash & variance calculation, Finance/Unit Head reconciliation with SoD).
+  - Atomic POS sale posting (FEFO deduction + immutable sale/lines/payments + audit log in one transaction), multi-method & split payments (Cash, Card, Transfer, Insurance/HMO, Credit), role-limited discounts, held sales, returns/refunds routing returned medicines strictly to `QUARANTINED`, and the **Dispensary Accountability Report** (with separate price revaluation line).
+  - 80mm / 58mm Thermal Payment Receipts (`GET /api/print/receipt/:saleId`) with automatic `DUPLICATE` watermark and audit trail.
+- **Phase 3 Clinical UI**:
+  - Unit Price Lists & Approvals (`/prices`) and High-Speed 65/35 Clinical POS (`/pos`) with 40px totals, global barcode scanner capture, keyboard shortcuts (`F2` Search, `F4` Hold, `F8` Payment), shift management, and thermal receipt print/reprint preview.
+
+### Verified (Exit & Must-Pass Tests)
+- Phase 3 Exit Test: Cashier shift reconciles to exact stock dispensed (`14` units) and exact net cash (`₦1,270.00`, variance `₦0.00`), and Dispensary Accountability Report balances to `₦0.00` variance with revaluation line.
+- Must-Pass Test #3: Dispensary user cannot alter unit prices via UI or API (`403 Forbidden`).
+- Must-Pass Test #4: Price change (`₦25 → ₦30`) preserves historical sale receipts at `₦25.00`.
+- Must-Pass Test #7: Completed sales and payments cannot be edited or deleted in PostgreSQL.
+
 ## [0.3.0-phase2] - 2026-12-31 — Phase 2: Store, Procurement, Ordering, Transfers, Internal Invoices & Print
 
 ### Added

@@ -13,6 +13,8 @@ import { CataloguePage } from './pages/CataloguePage';
 import { InventoryPage } from './pages/InventoryPage';
 import { ProcurementPage } from './pages/ProcurementPage';
 import { OrdersPage } from './pages/OrdersPage';
+import { PricingPage } from './pages/PricingPage';
+import { PosPage } from './pages/PosPage';
 
 const AppRoutes: React.FC = () => {
   const { user, loading } = useAuth();
@@ -36,6 +38,8 @@ const AppRoutes: React.FC = () => {
     <Routes>
       <Route element={<AppShell />}>
         <Route path="/" element={<DashboardPage />} />
+        <Route path="/pos" element={<PosPage />} />
+        <Route path="/prices" element={<PricingPage />} />
         <Route path="/orders" element={<OrdersPage />} />
         <Route path="/procurement" element={<ProcurementPage />} />
         <Route path="/catalogue" element={<CataloguePage />} />

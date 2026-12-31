@@ -35,4 +35,14 @@ export class PrintController {
   async internalInvoice(@Param('invoiceId') invoiceId: string, @Req() req: AuthenticatedRequest) {
     return this.print.printInternalInvoiceA4(invoiceId, this.actorFrom(req));
   }
+
+  @Get('receipt/:saleId')
+  @RequirePermission(PERMISSIONS.INVENTORY_VIEW)
+  async receipt(
+    @Param('saleId') saleId: string,
+    @Query('width') width: '80mm' | '58mm' | undefined,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    return this.print.printPaymentReceipt(saleId, this.actorFrom(req), width);
+  }
 }

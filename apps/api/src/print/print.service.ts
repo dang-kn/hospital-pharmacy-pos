@@ -3,6 +3,7 @@ import { DatabaseService } from '../database/database.service';
 import { AuditService } from '../audit/audit.service';
 import { ConfigService } from '../config/config.service';
 import { OrderingService } from '../ordering/ordering.service';
+import { PosService } from '../pos/pos.service';
 import { LedgerActor } from '../ledger/ledger.service';
 import { uuid } from '../common/crypto';
 
@@ -18,6 +19,7 @@ export class PrintService {
     private readonly audit: AuditService,
     private readonly config: ConfigService,
     private readonly ordering: OrderingService,
+    private readonly pos: PosService,
   ) {}
 
   private async logPrintJob(input: {
@@ -197,5 +199,89 @@ export class PrintService {
 </body></html>`;
 
     return { ...job, documentNumber: inv.invoice_number, html };
+  }
+
+  /**
+   * Renders a Payment Receipt on 80mm (42 cols) or 58mm (32 cols) matching Spec Page 9.
+   * Reprints are stamped DUPLICATE and audited without modifying or repeating the sale.
+   */
+  async printPaymentReceipt(saleId: string, actor: LedgerActor, widthOverride?: '80mm' | '58mm') {
+    const sale = await this.pos.getSale(saleId);
+    if (!sale) throw new NotFoundException('Sale not found.');
+
+    const width =
+      widthOverride ||
+      (await this.config.getValue<'80mm' | '58mm'>('PRINT.THERMAL_WIDTH', sale.location_id));
+    const hospitalProfile = await this.config.getValue<{ name?: string; footerText?: string }>(
+      'GEN.HOSPITAL_PROFILE',
+      null,
+    );
+    const currency = await this.config.getValue<{ code?: string }>('GEN.CURRENCY', null);
+    const cols = width === '58mm' ? 32 : 42;
+    const hr = '-'.repeat(cols);
+
+    const job = await this.logPrintJob({
+      documentType: 'sale_receipt',
+      documentId: saleId,
+      documentNumber: sale.receipt_number,
+      format: width === '58mm' ? 'THERMAL_58MM' : 'THERMAL_80MM',
+      actor,
+    });
+
+    const linesOut: string[] = [];
+    linesOut.push((hospitalProfile?.name || 'GENERAL TEACHING HOSPITAL').toUpperCase());
+    linesOut.push(`${sale.unit_name} - ${sale.location_name}`);
+    if (job.isDuplicate) {
+      linesOut.push(`*** DUPLICATE RECEIPT #${job.copyNumber} ***`);
+    }
+    linesOut.push(hr);
+    linesOut.push(`RECEIPT ${sale.receipt_number}`);
+    linesOut.push(`Date: ${new Date(sale.completed_at).toLocaleString()}`);
+    linesOut.push(`Patient: ${sale.customer_name}`);
+    linesOut.push(`Cashier: ${sale.cashier_name}`);
+    linesOut.push(hr);
+    linesOut.push('Item                Qty   Price    Amount');
+
+    for (const ln of sale.lines as any[]) {
+      const title = `${ln.brand_name} ${ln.strength || ''}`.slice(0, 20).padEnd(20);
+      const qtyStr = String(Number(ln.quantity_sold)).padStart(3);
+      const priceStr = Number(ln.unit_price).toFixed(2).padStart(7);
+      const amtStr = Number(ln.line_total).toFixed(2).padStart(9);
+      linesOut.push(`${title}${qtyStr} ${priceStr} ${amtStr}`);
+    }
+
+    linesOut.push(hr);
+    linesOut.push(`Subtotal: ${Number(sale.subtotal).toFixed(2).padStart(cols - 10)}`);
+    if (Number(sale.discount_amount) > 0) {
+      linesOut.push(`Discount: -${Number(sale.discount_amount).toFixed(2).padStart(cols - 11)}`);
+    }
+    linesOut.push(
+      `TOTAL ${currency?.code || 'NGN'}: ${Number(sale.total_amount).toFixed(2).padStart(cols - 11)}`,
+    );
+    for (const p of sale.payments as any[]) {
+      linesOut.push(
+        `Paid (${p.method}${p.external_reference ? ' ' + p.external_reference : ''}): ${Number(p.amount).toFixed(2)}`,
+      );
+    }
+    linesOut.push(`Change: ${Number(sale.change_amount).toFixed(2).padStart(cols - 8)}`);
+    linesOut.push(`Balance due: ${Number(sale.balance_due).toFixed(2).padStart(cols - 13)}`);
+    linesOut.push(hr);
+    linesOut.push(hospitalProfile?.footerText || 'Thank you. Subject to hospital return policy.');
+    linesOut.push(`BARCODE: *${sale.receipt_number}*`);
+
+    const plainText = linesOut.join('\n');
+    const escPosBuffer = Buffer.concat([
+      Buffer.from([0x1b, 0x40]),
+      Buffer.from(`${plainText}\n\n\n`, 'utf8'),
+      Buffer.from([0x1d, 0x56, 0x01]),
+    ]);
+
+    return {
+      ...job,
+      width,
+      receiptNumber: sale.receipt_number,
+      plainText,
+      escPosBase64: escPosBuffer.toString('base64'),
+    };
   }
 }
