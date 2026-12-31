@@ -65,8 +65,11 @@ export const ClinicalPage: React.FC = () => {
   const [traceData, setTraceData] = useState<any | null>(null);
 
   const activeLocationId = user?.activeLocationId || locations[0]?.id || '';
-  const wards = locations.filter((l) => l.type === 'WARD');
-  const pharmacies = locations.filter((l) => l.type === 'DISPENSARY' || l.type === 'UNIT');
+  const wards = React.useMemo(() => locations.filter((l) => l.type === 'WARD'), [locations]);
+  const pharmacies = React.useMemo(
+    () => locations.filter((l) => l.type === 'DISPENSARY' || l.type === 'UNIT'),
+    [locations],
+  );
 
   const loadAll = useCallback(async () => {
     setError('');
@@ -84,11 +87,6 @@ export const ClinicalPage: React.FC = () => {
       setMedOrders(moRes.items);
       setDdaEntries(ddaRes.items);
 
-      if (!ipWardId && wards[0]) setIpWardId(wards[0].id);
-      if (!ipSupplyLocId && pharmacies[0]) setIpSupplyLocId(pharmacies[0].id);
-      if (!rxProductId && prRes.items[0]) setRxProductId(prRes.items[0].id);
-      if (!ipProductId && prRes.items[0]) setIpProductId(prRes.items[0].id);
-
       if (hasPermission(PERMISSIONS.USERS_VIEW)) {
         const uRes = await apiRequest<{ items: any[] }>('/api/users');
         setUsersList(uRes.items);
@@ -96,7 +94,17 @@ export const ClinicalPage: React.FC = () => {
     } catch (err: any) {
       setError(err.message);
     }
-  }, [hasPermission, ipSupplyLocId, ipWardId, pharmacies, rxProductId, ipProductId, wards]);
+  }, [hasPermission]);
+
+  useEffect(() => {
+    if (!ipWardId && wards[0]) setIpWardId(wards[0].id);
+    if (!ipSupplyLocId && pharmacies[0]) setIpSupplyLocId(pharmacies[0].id);
+  }, [wards, pharmacies, ipWardId, ipSupplyLocId]);
+
+  useEffect(() => {
+    if (!rxProductId && products[0]) setRxProductId(products[0].id);
+    if (!ipProductId && products[0]) setIpProductId(products[0].id);
+  }, [products, rxProductId, ipProductId]);
 
   useEffect(() => {
     loadAll();
